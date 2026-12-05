@@ -1,8 +1,9 @@
-import { useEffect } from "react";
+import { useEffect, useState } from "react";
 
 import {
   TRANSFER_STATUS_LABELS,
   formatBytes,
+  formatTime,
   peerIsCompatible,
   platformLabel,
   transferPercent,
@@ -10,7 +11,8 @@ import {
 } from "../lib/format";
 import { formatRecordMoment } from "../lib/historyGroups";
 import type { NeloaState } from "../lib/useNeloa";
-import type { FileTransferProgress, PeerDevice, TransferRecord } from "../types";
+import type { FileTransferProgress, PeerDevice, TransferRecord, TrustedDevice } from "../types";
+import { AliasEditorSheet } from "../ui/AliasEditorSheet";
 import { Icon } from "../ui/icons";
 import { Badge, Button, DeviceAvatar, IconButton, cx } from "../ui/kit";
 import { TRANSPORT_LABELS, TransportSelect } from "../ui/transport";
@@ -40,8 +42,10 @@ function startPairingFlow(app: NeloaState, peerId: string) {
 /** The sidebar's device section: discovery state and the grouped device rows. */
 export function DeviceList({ app }: { app: NeloaState }) {
   const peers = app.discovery.peers;
+  const onlineIds = new Set(peers.map((peer) => peer.id));
   const trustedPeers = peers.filter((peer) => app.trustedIds.has(peer.id));
   const newPeers = peers.filter((peer) => !app.trustedIds.has(peer.id));
+  const offlineTrusted = app.security.trustedDevices.filter((device) => !onlineIds.has(device.id));
   const discoveryLive = app.discovery.active && !app.discovery.error;
   const discoveryTone = app.discovery.error ? "danger" : discoveryLive ? "ok" : "neutral";
   const discoveryLabel = app.discovery.error ? "发现异常" : discoveryLive ? "搜索中" : "启动中";
@@ -81,7 +85,9 @@ export function DeviceList({ app }: { app: NeloaState }) {
           />
           <span className="drow-copy">
             <strong className="truncate" title={displayName}>{displayName}</strong>
-            <span className={cx("drow-sub truncate", !compatible && "warn")}>{subtitle}</span>
+            <span className={cx("drow-sub truncate", !compatible && "warn")} title={subtitle}>
+              {subtitle}
+            </span>
           </span>
         </button>
         {!trusted && compatible && !selected && (
@@ -94,6 +100,33 @@ export function DeviceList({ app }: { app: NeloaState }) {
             配对
           </button>
         )}
+      </li>
+    );
+  };
+
+  const renderOfflineRow = (device: TrustedDevice) => {
+    const selected = app.view === "radar" && device.id === app.selectedPeerId;
+    const displayName = device.alias?.trim() || device.name;
+    const subtitle = `离线 · ${formatTime(device.lastVerifiedMs)}`;
+
+    return (
+      <li key={device.id} className={cx("drow", "offline", selected && "selected")}>
+        <button
+          type="button"
+          className="drow-main"
+          aria-current={selected ? "page" : undefined}
+          aria-label={`${displayName}，${platformLabel(device.platform)}，${subtitle}`}
+          onClick={() => {
+            app.setView("radar");
+            app.setSelectedPeerId(device.id);
+          }}
+        >
+          <DeviceAvatar platform={device.platform} size={34} trusted />
+          <span className="drow-copy">
+            <strong className="truncate" title={displayName}>{displayName}</strong>
+            <span className="drow-sub truncate" title={subtitle}>{subtitle}</span>
+          </span>
+        </button>
       </li>
     );
   };
@@ -118,7 +151,7 @@ export function DeviceList({ app }: { app: NeloaState }) {
       </header>
 
       <div className="sidebar-scroll">
-        {peers.length === 0 ? (
+        {peers.length === 0 && offlineTrusted.length === 0 ? (
           <p className="sidebar-empty">
             {app.discovery.error
               ? "设备发现暂不可用"
@@ -138,6 +171,12 @@ export function DeviceList({ app }: { app: NeloaState }) {
                 <ul className="sidebar-rows">{newPeers.map(renderRow)}</ul>
               </>
             )}
+            {offlineTrusted.length > 0 && (
+              <>
+                <h3 className="sidebar-group">离线</h3>
+                <ul className="sidebar-rows">{offlineTrusted.map(renderOfflineRow)}</ul>
+              </>
+            )}
           </>
         )}
       </div>
@@ -153,6 +192,7 @@ export function DeviceList({ app }: { app: NeloaState }) {
  */
 export function DevicePane({ app }: { app: NeloaState }) {
   const { setSelectedPeerId } = app;
+  const [aliasDevice, setAliasDevice] = useState<TrustedDevice | null>(null);
 
   useEffect(() => {
     const deselect = (event: KeyboardEvent) => {
@@ -173,11 +213,68 @@ export function DevicePane({ app }: { app: NeloaState }) {
           app={app}
           peer={app.selectedPeer}
           onPair={() => startPairingFlow(app, app.selectedPeer!.id)}
+          onEditAlias={setAliasDevice}
+        />
+      ) : app.selectedTrustedDevice ? (
+        <OfflinePeerDetail
+          key={app.selectedTrustedDevice.id}
+          app={app}
+          device={app.selectedTrustedDevice}
+          onEditAlias={setAliasDevice}
         />
       ) : (
         <NoSelection app={app} />
       )}
+
+      {aliasDevice && !app.pairing && app.fileOffers.length === 0 && (
+        <AliasEditorSheet
+          app={app}
+          device={aliasDevice}
+          onClose={() => setAliasDevice(null)}
+        />
+      )}
     </section>
+  );
+}
+
+function RevokeAction({
+  device,
+  onRevoke,
+}: {
+  device: TrustedDevice;
+  onRevoke: () => void;
+}) {
+  const [armed, setArmed] = useState(false);
+
+  useEffect(() => {
+    if (!armed) return;
+    const timer = window.setTimeout(() => setArmed(false), 3000);
+    return () => window.clearTimeout(timer);
+  }, [armed]);
+
+  if (armed) {
+    return (
+      <Button
+        variant="danger"
+        size="sm"
+        onClick={() => {
+          setArmed(false);
+          onRevoke();
+        }}
+      >
+        <Icon name="trash" size={14} />
+        确认移除
+      </Button>
+    );
+  }
+
+  return (
+    <IconButton
+      icon="trash"
+      className="detail-revoke"
+      label={`移除 ${device.alias?.trim() || device.name} 的信任`}
+      onClick={() => setArmed(true)}
+    />
   );
 }
 
@@ -185,18 +282,21 @@ function PeerDetail({
   app,
   peer,
   onPair,
+  onEditAlias,
 }: {
   app: NeloaState;
   peer: PeerDevice;
   onPair: () => void;
+  onEditAlias: (device: TrustedDevice) => void;
 }) {
-  const trusted = app.trustedIds.has(peer.id);
+  const trustedDevice = app.trustedDevicesById.get(peer.id) ?? null;
+  const trusted = Boolean(trustedDevice);
   const compatible = peerIsCompatible(peer);
   const displayName = peerDisplayName(app, peer);
   const preference = app.transportPreferenceFor(peer.id);
   const transfers = app.transfers.filter((transfer) => transfer.peerId === peer.id);
   const records = app.history
-    .filter((record) => record.peerId ? record.peerId === peer.id : record.peer === peer.name)
+    .filter((record) => (record.peerId ? record.peerId === peer.id : record.peer === peer.name))
     .slice(0, 4);
   const pairBusy = app.busyAction === "pair";
 
@@ -231,6 +331,19 @@ function PeerDetail({
               displayName={displayName}
               id={detailSelectId(peer.id)}
             />
+          )}
+          {trustedDevice && (
+            <>
+              <IconButton
+                icon="pencil"
+                label={`修改 ${displayName} 的备注`}
+                onClick={() => onEditAlias(trustedDevice)}
+              />
+              <RevokeAction
+                device={trustedDevice}
+                onRevoke={() => void app.revoke(trustedDevice)}
+              />
+            </>
           )}
           <IconButton icon="close" label="取消选择这台设备" onClick={() => app.setSelectedPeerId(null)} />
         </div>
@@ -290,54 +403,165 @@ function PeerDetail({
       )}
 
       {trusted && (
-        <>
-          <div className="detail-label-row">
-            <h3 className="detail-label">与这台设备的最近记录</h3>
-            {app.history.length > 0 && (
-              <button type="button" className="row-action" onClick={() => app.setView("history")}>
-                全部记录<Icon name="chevron" size={14} />
-              </button>
-            )}
-          </div>
-          {records.length === 0 ? (
-            <p className="detail-empty">还没有和这台设备的传输记录。</p>
-          ) : (
-            <ul className="record-list">
-              {records.map((record) => (
-                <li className="record" key={record.id}>
-                  <span className={cx("record-direction", record.direction)}>
-                    <Icon name={record.direction === "sent" ? "sent" : "received"} />
-                  </span>
-                  <div className="record-body">
-                    <strong className="truncate">{record.name}</strong>
-                    <span className="truncate">{formatRecordMoment(record.atMs)} · {record.detail}</span>
-                  </div>
+        <RecentRecords app={app} records={records} canRetry />
+      )}
+    </>
+  );
+}
+
+function OfflinePeerDetail({
+  app,
+  device,
+  onEditAlias,
+}: {
+  app: NeloaState;
+  device: TrustedDevice;
+  onEditAlias: (device: TrustedDevice) => void;
+}) {
+  const displayName = device.alias?.trim() || device.name;
+  const records = app.history
+    .filter((record) => (record.peerId ? record.peerId === device.id : record.peer === device.name))
+    .slice(0, 4);
+
+  return (
+    <>
+      <header className="detail-head">
+        <DeviceAvatar platform={device.platform} size={52} trusted />
+        <div className="detail-title">
+          <h2 className="truncate" title={displayName}>{displayName}</h2>
+          <p>
+            {displayName !== device.name && <>{device.name} · </>}
+            {platformLabel(device.platform)} · 离线 · 最近连接 {formatTime(device.lastVerifiedMs)}
+          </p>
+        </div>
+        <div className="detail-actions">
+          <IconButton
+            icon="pencil"
+            label={`修改 ${displayName} 的备注`}
+            onClick={() => onEditAlias(device)}
+          />
+          <RevokeAction
+            device={device}
+            onRevoke={() => {
+              void app.revoke(device);
+              app.setSelectedPeerId(null);
+            }}
+          />
+          <IconButton icon="close" label="取消选择这台设备" onClick={() => app.setSelectedPeerId(null)} />
+        </div>
+      </header>
+
+      <div className="detail-note tone-neutral" role="status">
+        <Icon name="info" size={18} />
+        <div>
+          <strong>设备当前离线</strong>
+          <p>请在 {displayName} 上打开 Neloa；若不在同一局域网，请确认两端都已连接同一个自建中继。</p>
+        </div>
+      </div>
+
+      {app.selectedFiles.length > 0 && (
+        <SendQueue app={app} footnote="设备上线后即可发送，或先选择左侧其他在线设备" canSend={false} />
+      )}
+
+      <RecentRecords app={app} records={records} canRetry={false} />
+    </>
+  );
+}
+
+function RecentRecords({
+  app,
+  records,
+  canRetry,
+}: {
+  app: NeloaState;
+  records: TransferRecord[];
+  canRetry: boolean;
+}) {
+  return (
+    <>
+      <div className="detail-label-row">
+        <h3 className="detail-label">与这台设备的最近记录</h3>
+        {app.history.length > 0 && (
+          <button type="button" className="row-action" onClick={() => app.setView("history")}>
+            全部记录<Icon name="chevron" size={14} />
+          </button>
+        )}
+      </div>
+      {records.length === 0 ? (
+        <p className="detail-empty">还没有和这台设备的传输记录。</p>
+      ) : (
+        <ul className="record-list">
+          {records.map((record) => {
+            const detailLine = `${formatRecordMoment(record.atMs)} · ${record.detail}`;
+            const retryable = canRetry
+              && record.kind === "file"
+              && record.status
+              && record.status !== "completed"
+              && record.direction === "sent"
+              && Boolean(record.path);
+            const revealable = app.shell === "desktop"
+              && record.kind === "file"
+              && record.status === "completed"
+              && record.direction === "received"
+              && Boolean(record.path);
+
+            return (
+              <li className="record" key={record.id}>
+                <span className={cx("record-direction", record.direction)}>
+                  <Icon name={record.direction === "sent" ? "sent" : "received"} />
+                </span>
+                <div className="record-body">
+                  <strong className="truncate" title={record.name}>{record.name}</strong>
+                  <span className="truncate" title={detailLine}>{detailLine}</span>
+                </div>
+                <div className="record-actions">
+                  {retryable && (
+                    <Button size="sm" onClick={() => app.retryTransfer(record)}>
+                      重试
+                    </Button>
+                  )}
+                  {revealable && (
+                    <Button
+                      size="sm"
+                      aria-label={`在文件管理器中显示 ${record.name}`}
+                      onClick={() => void app.revealHistoryItem(record)}
+                    >
+                      <Icon name="folder" size={14} />
+                      显示
+                    </Button>
+                  )}
                   <Badge tone={recordTone(record)}>
                     {record.kind === "file" && record.status ? TRANSFER_STATUS_LABELS[record.status] : "已加密"}
                   </Badge>
-                </li>
-              ))}
-            </ul>
-          )}
-        </>
+                </div>
+              </li>
+            );
+          })}
+        </ul>
       )}
     </>
   );
 }
 
 function DropTarget({ app, routeMissing }: { app: NeloaState; routeMissing: boolean }) {
+  const busy = app.busyAction === "file";
   return (
-    <div className={cx("drop-target", app.fileDrop.active && "active")}>
+    <button
+      type="button"
+      className={cx("drop-target", app.fileDrop.active && "active")}
+      disabled={busy}
+      onClick={() => void app.pickFiles()}
+    >
       <span className="drop-target-icon" aria-hidden="true"><Icon name="download" size={20} /></span>
-      <div className="drop-target-copy">
-        <strong>把文件拖到这里</strong>
+      <span className="drop-target-copy">
+        <strong>把文件拖到这里，或点击选择</strong>
         <span>{routeMissing ? "发送前请先在右上角选择连接方式" : "文件会先进入待发送列表，确认后再发送"}</span>
-      </div>
-      <Button size="sm" disabled={app.busyAction === "file"} onClick={() => void app.pickFiles()}>
+      </span>
+      <span className="btn btn-secondary btn-sm drop-target-cta" aria-hidden="true">
         <Icon name="plus" size={14} />
         选择文件
-      </Button>
-    </div>
+      </span>
+    </button>
   );
 }
 
@@ -397,6 +621,10 @@ function TransferList({ app, transfers }: { app: NeloaState; transfers: FileTran
       {transfers.map((transfer) => {
         const percent = transferPercent(transfer);
         const stage = transferStageLabel(transfer);
+        const indeterminate = transfer.stage !== "transferring";
+        const detail = `${stage} · ${percent}% · ${formatBytes(transfer.transferred)} / ${formatBytes(transfer.size)}${
+          transfer.bytesPerSecond > 0 ? ` · ${formatBytes(transfer.bytesPerSecond)}/s` : ""
+        }`;
         return (
           <li key={transfer.transferId}>
             <div className="detail-transfer-head">
@@ -404,11 +632,8 @@ function TransferList({ app, transfers }: { app: NeloaState; transfers: FileTran
                 <Icon name={transfer.direction === "sent" ? "sent" : "received"} size={15} />
               </span>
               <div className="row-body">
-                <strong className="truncate">{transfer.name}</strong>
-                <span className="truncate">
-                  {stage} · {percent}% · {formatBytes(transfer.transferred)} / {formatBytes(transfer.size)}
-                  {transfer.bytesPerSecond > 0 && ` · ${formatBytes(transfer.bytesPerSecond)}/s`}
-                </span>
+                <strong className="truncate" title={transfer.name}>{transfer.name}</strong>
+                <span className="truncate" title={detail}>{detail}</span>
               </div>
               <IconButton
                 icon="close"
@@ -417,14 +642,14 @@ function TransferList({ app, transfers }: { app: NeloaState; transfers: FileTran
               />
             </div>
             <div
-              className="progress-track"
+              className={cx("progress-track", indeterminate && "indeterminate")}
               role="progressbar"
               aria-label={`${transfer.name} ${stage}`}
               aria-valuemin={0}
               aria-valuemax={100}
-              aria-valuenow={percent}
+              aria-valuenow={indeterminate ? undefined : percent}
             >
-              <span style={{ transform: `scaleX(${percent / 100})` }} />
+              <span style={indeterminate ? undefined : { transform: `scaleX(${percent / 100})` }} />
             </div>
           </li>
         );
@@ -436,6 +661,7 @@ function TransferList({ app, transfers }: { app: NeloaState; transfers: FileTran
 function NoSelection({ app }: { app: NeloaState }) {
   const peers = app.discovery.peers;
   const hasTrusted = peers.some((peer) => app.trustedIds.has(peer.id));
+  const hasFiles = app.selectedFiles.length > 0;
   const live = app.discovery.active && !app.discovery.error;
 
   return (
@@ -464,8 +690,10 @@ function NoSelection({ app }: { app: NeloaState }) {
             <span className="dock-step-index" aria-hidden="true">1</span>
             选择设备
           </li>
-          <li>
-            <span className="dock-step-index" aria-hidden="true">2</span>
+          <li className={cx(hasFiles && "done")}>
+            <span className="dock-step-index" aria-hidden="true">
+              {hasFiles ? <Icon name="check" size={11} /> : "2"}
+            </span>
             添加文件
           </li>
           <li>
@@ -473,14 +701,14 @@ function NoSelection({ app }: { app: NeloaState }) {
             加密发送
           </li>
         </ol>
-        {app.selectedFiles.length === 0 && (
+        {!hasFiles && (
           <Button size="sm" onClick={() => void app.pickFiles()}>
             <Icon name="plus" size={14} />
             先选择文件
           </Button>
         )}
       </div>
-      {app.selectedFiles.length > 0 && (
+      {hasFiles && (
         <SendQueue app={app} footnote="选择左侧的设备后发送" canSend={false} />
       )}
     </>

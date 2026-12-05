@@ -162,6 +162,12 @@
   color: var(--danger);
 }
 
+.btn-danger-armed {
+  border-color: var(--danger);
+  background: var(--danger-soft);
+  color: var(--danger);
+}
+
 .btn-ghost {
   border-color: transparent;
   background: transparent;
@@ -394,6 +400,10 @@
 }
 
 .card-empty {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: var(--s2);
   padding: var(--s5) var(--s4);
   color: var(--ink-3);
   font-size: var(--text-small);
@@ -815,6 +825,15 @@
   font-weight: 500;
 }
 
+.peer-transport-control select option {
+  background: var(--paper-1);
+  color: var(--ink);
+}
+
+.peer-transport-control select option:disabled {
+  color: var(--ink-3);
+}
+
 /* An unpaired device cannot pair until a route is chosen, so the picker —
    not the pair button — carries the attention until then. */
 .peer-transport-control.needs-choice {
@@ -861,11 +880,6 @@
     background: var(--accent-strong);
     color: var(--on-accent);
   }
-}
-
-.peer-more {
-  width: 34px;
-  height: 34px;
 }
 
 .peer-pair {
@@ -1043,6 +1057,17 @@
   border-color: var(--accent);
   background: var(--accent);
   color: var(--on-accent);
+}
+
+.dock-steps li.done {
+  color: var(--ok);
+  font-weight: 500;
+}
+
+.dock-steps li.done .dock-step-index {
+  border-color: var(--ok);
+  background: var(--ok-soft);
+  color: var(--ok);
 }
 
 .dock-guidance-copy {
@@ -1257,6 +1282,61 @@
   }
 }
 
+.history-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--s3);
+}
+
+.history-search {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  flex: 1 1 220px;
+  max-width: 300px;
+  height: 36px;
+  padding: 0 var(--s2) 0 var(--s3);
+  border: 1px solid var(--line-strong);
+  border-radius: var(--r-pill);
+  background: var(--paper-1);
+  color: var(--ink-3);
+  gap: var(--s2);
+  transition: border-color var(--dur-fast) var(--ease), box-shadow var(--dur-fast) var(--ease);
+}
+
+.history-search:focus-within {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 18%, transparent);
+  color: var(--ink-2);
+}
+
+.history-search input {
+  flex: 1;
+  min-width: 0;
+  height: 100%;
+  border: 0;
+  outline: 0;
+  background: transparent;
+  color: var(--ink);
+  font-size: var(--text-small);
+}
+
+.history-search input::placeholder {
+  color: var(--ink-3);
+}
+
+.history-search input::-webkit-search-cancel-button {
+  -webkit-appearance: none;
+}
+
+.history-search-clear {
+  flex: none;
+  width: 24px;
+  height: 24px;
+}
+
 .segmented {
   display: inline-flex;
   align-self: flex-start;
@@ -1283,15 +1363,9 @@
 }
 
 .segment.active {
-  background: var(--paper-1);
+  background: var(--segment-active-bg);
   color: var(--ink);
   box-shadow: var(--elev-1), 0 0 0 1px var(--line);
-}
-
-@media (prefers-color-scheme: dark) {
-  .segment.active {
-    background: var(--paper-3);
-  }
 }
 
 .shell-mobile .segment {
@@ -1387,6 +1461,28 @@
   height: var(--control-h);
 }
 
+.theme-row {
+  flex-wrap: wrap;
+}
+
+.input-with-action {
+  position: relative;
+  display: flex;
+  align-items: center;
+}
+
+.input-with-action input {
+  padding-right: 40px;
+}
+
+.input-action-btn {
+  position: absolute;
+  right: 4px;
+  width: 28px;
+  height: 28px;
+  color: var(--ink-3);
+}
+
 .relay-config {
   display: flex;
   flex-direction: column;
@@ -1473,6 +1569,10 @@
 .relay-actions > span {
   color: var(--ink-3);
   font-size: var(--text-micro);
+}
+
+.relay-actions > span.tone-warn {
+  color: var(--warn);
 }
 
 .relay-action-buttons {
@@ -1652,65 +1752,6 @@
   color: var(--tone);
 }
 
-.diagnostic-support {
-  display: flex;
-  align-items: center;
-  gap: var(--s4);
-  padding: var(--s3) var(--s4);
-  background: var(--paper-2);
-}
-
-.peer-audit {
-  padding-bottom: var(--s1);
-}
-
-.peer-audit-head {
-  display: flex;
-  align-items: baseline;
-  justify-content: space-between;
-  gap: var(--s3);
-  padding: var(--s3) var(--s4) var(--s1);
-}
-
-.peer-audit-head strong {
-  font-size: var(--text-small);
-  font-weight: 600;
-}
-
-.peer-audit-head span {
-  color: var(--ink-3);
-  font-size: var(--text-micro);
-}
-
-.peer-audit-empty {
-  padding: 0 var(--s4) var(--s3);
-  color: var(--ink-3);
-  font-size: var(--text-small);
-}
-
-.peer-audit-row {
-  display: flex;
-  align-items: center;
-  gap: var(--s3);
-  padding: var(--s2) var(--s4);
-}
-
-.peer-audit-icon {
-  display: grid;
-  place-items: center;
-  flex: none;
-  width: 30px;
-  height: 30px;
-  border-radius: var(--r-control);
-  background: var(--paper-2);
-  color: var(--ink-2);
-}
-
-.peer-audit-icon.warn {
-  background: var(--warn-soft);
-  color: var(--warn);
-}
-
 .note {
   display: flex;
   align-items: flex-start;
@@ -1885,6 +1926,77 @@ small.tone-warn {
   flex-direction: column;
   gap: var(--s2);
   width: 336px;
+  max-height: calc(100vh - 120px);
+  overflow-y: auto;
+}
+
+.transfer-tray-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: var(--s1) var(--s3);
+  border: 1px solid var(--line);
+  border-radius: var(--r-pill);
+  background: var(--paper-1);
+  box-shadow: var(--elev-1);
+  color: var(--ink-2);
+  font-size: var(--text-micro);
+}
+
+.transfer-pill {
+  display: flex;
+  align-items: center;
+  gap: var(--s2);
+  width: 100%;
+  min-height: 44px;
+  padding: var(--s2) var(--s3);
+  border: 1px solid var(--line);
+  border-radius: var(--r-pill);
+  background: var(--paper-1);
+  color: var(--ink);
+  box-shadow: var(--elev-2);
+  font-size: var(--text-small);
+  text-align: left;
+}
+
+.transfer-pill > .truncate {
+  flex: 1;
+}
+
+.transfer-pill-action {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  flex: none;
+  color: var(--accent);
+  font-size: var(--text-micro);
+  font-weight: 500;
+}
+
+.transfer-tray-more {
+  align-self: stretch;
+  height: 32px;
+  padding: 0 var(--s3);
+  border: 1px solid var(--line);
+  border-radius: var(--r-pill);
+  background: var(--paper-1);
+  color: var(--ink-2);
+  box-shadow: var(--elev-1);
+  font-size: var(--text-micro);
+  font-weight: 500;
+  transition: background var(--dur-fast) var(--ease), color var(--dur-fast) var(--ease);
+}
+
+.transfer-tray-more:active {
+  background: var(--paper-2);
+  color: var(--ink);
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .transfer-tray-more:hover {
+    background: var(--paper-2);
+    color: var(--ink);
+  }
 }
 
 .transfer {
@@ -1924,6 +2036,22 @@ small.tone-warn {
   background: var(--accent);
   transform-origin: left center;
   transition: transform var(--dur) var(--ease);
+}
+
+.progress-track.indeterminate span {
+  width: 38%;
+  transition: none;
+  animation: progress-indeterminate 1.2s var(--ease) infinite;
+}
+
+@keyframes progress-indeterminate {
+  0% {
+    transform: translateX(-110%);
+  }
+
+  100% {
+    transform: translateX(300%);
+  }
 }
 
 .progress-meta {

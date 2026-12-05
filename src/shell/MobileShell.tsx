@@ -20,6 +20,8 @@ export function MobileShell({ app }: { app: NeloaState }) {
         ? "可被附近设备发现 · 中继已连接"
         : "可被附近设备发现";
 
+  const activeTransfers = app.transfers.length;
+
   return (
     <div className={cx("app", "shell-mobile", `platform-${app.platform}`)}>
       <a className="skip-link" href="#main">
@@ -51,11 +53,19 @@ export function MobileShell({ app }: { app: NeloaState }) {
         {TABS.map((tab) => (
           <button
             key={tab.id}
+            type="button"
             className={cx("tabbar-item", app.view === tab.id && "active")}
             aria-current={app.view === tab.id ? "page" : undefined}
             onClick={() => app.setView(tab.id)}
           >
-            <Icon name={tab.icon} size={21} />
+            <span className="tabbar-icon">
+              <Icon name={tab.icon} size={21} />
+              {tab.id === "history" && activeTransfers > 0 && (
+                <span className="tabbar-badge" aria-label={`${activeTransfers} 个传输进行中`}>
+                  {activeTransfers > 99 ? "99+" : activeTransfers}
+                </span>
+              )}
+            </span>
             <span>{tab.short}</span>
           </button>
         ))}

@@ -42,11 +42,17 @@ export function groupHistoryByDay(
   records: TransferRecord[],
   filter: HistoryFilter = "all",
   now: Date = new Date(),
+  query: string = "",
 ): HistoryGroup[] {
   const groups: HistoryGroup[] = [];
   const byKey = new Map<string, HistoryGroup>();
+  const needle = query.trim().toLowerCase();
   for (const record of records) {
     if (filter !== "all" && record.direction !== filter) continue;
+    if (needle) {
+      const hay = `${record.name} ${record.peer} ${record.detail}`.toLowerCase();
+      if (!hay.includes(needle)) continue;
+    }
     const date = new Date(record.atMs);
     const key = dayKey(date);
     let group = byKey.get(key);

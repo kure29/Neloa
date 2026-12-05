@@ -20,14 +20,21 @@
 }
 
 .shell-desktop {
+  --sidebar-w: 264px;
   flex-direction: row;
+  border: 1px solid var(--line);
   border-radius: var(--frame-radius);
   background: var(--paper-0);
   overflow: hidden;
 }
 
 .shell-desktop.window-maximized {
+  border: 0;
   border-radius: 0;
+}
+
+.shell-desktop.window-maximized .window-controls button:last-child {
+  border-top-right-radius: 0;
 }
 
 /* ---------- sidebar ---------- */
@@ -36,10 +43,10 @@
   display: flex;
   flex: none;
   flex-direction: column;
-  width: 264px;
+  width: var(--sidebar-w);
   min-height: 0;
   border-right: 1px solid var(--line);
-  background: var(--paper-0);
+  background: var(--sidebar-bg);
 }
 
 /* Drag handle and window controls (macOS) or app name (Windows). */
@@ -77,12 +84,29 @@
 }
 
 .traffic {
+  position: relative;
+  display: grid;
+  place-items: center;
   width: 12px;
   height: 12px;
   padding: 0;
   border: 0;
   border-radius: 50%;
   transition: filter var(--dur-fast) var(--ease);
+}
+
+.traffic-glyph {
+  color: rgba(0, 0, 0, 0.58);
+  font-size: 9px;
+  font-weight: 700;
+  line-height: 1;
+  opacity: 0;
+  transition: opacity var(--dur-fast) var(--ease);
+}
+
+.traffic-lights:hover .traffic-glyph,
+.traffic:focus-visible .traffic-glyph {
+  opacity: 1;
 }
 
 .traffic:hover {
@@ -368,6 +392,14 @@
   color: var(--ink-3);
 }
 
+.drow.offline:not(.selected) .drow-main {
+  color: var(--ink-2);
+}
+
+.drow.offline:not(.selected) .device-avatar {
+  opacity: 0.72;
+}
+
 .drow-copy {
   display: flex;
   flex: 1;
@@ -459,20 +491,50 @@
   width: 128px;
 }
 
+.detail-revoke:active {
+  color: var(--danger);
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .detail-revoke:hover {
+    color: var(--danger);
+  }
+}
+
 .drop-target {
   display: flex;
   align-items: center;
   gap: var(--s3);
+  width: 100%;
   padding: var(--s3) var(--s4);
   border: 1.5px dashed var(--line-strong);
   border-radius: 16px;
   background: var(--paper-1);
+  color: var(--ink);
+  text-align: left;
   transition: border-color var(--dur-fast) var(--ease), background var(--dur-fast) var(--ease);
 }
 
+.drop-target:active:not(:disabled),
 .drop-target.active {
   border-color: var(--accent);
   background: var(--accent-soft);
+}
+
+.drop-target:disabled {
+  cursor: not-allowed;
+  opacity: 0.7;
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .drop-target:hover:not(:disabled) {
+    border-color: var(--accent);
+    background: color-mix(in srgb, var(--accent-soft) 45%, var(--paper-1));
+  }
+
+  .drop-target:hover:not(:disabled) .drop-target-cta {
+    background: var(--paper-2);
+  }
 }
 
 .drop-target-icon {
@@ -732,18 +794,39 @@
   bottom: var(--s5);
 }
 
-/* While the tray occupies the bottom-right corner, notices centre on the
-   space to its left instead of sliding underneath it. */
+/* Centre toasts within the main pane rather than across the sidebar. */
+.shell-desktop .toast {
+  left: calc(var(--sidebar-w) + (100% - var(--sidebar-w)) / 2);
+  max-width: min(420px, calc(100vw - var(--sidebar-w) - 32px));
+}
+
+/* While the tray occupies the bottom-right corner, centre notices on the
+   remaining main-pane width on wide windows, or lift them to the top on
+   narrower windows so they never cross into the sidebar or clip. */
 .shell-desktop:has(.transfer-tray) .toast {
-  left: calc(50% - 178px);
+  left: calc(var(--sidebar-w) + (100% - var(--sidebar-w) - 356px) / 2);
+  max-width: min(380px, calc(100vw - var(--sidebar-w) - 380px));
+}
+
+@media (max-width: 1040px) {
+  .shell-desktop:has(.transfer-tray) .toast {
+    top: calc(36px + var(--s2));
+    bottom: auto;
+    left: calc(var(--sidebar-w) + (100% - var(--sidebar-w)) / 2);
+    max-width: min(420px, calc(100vw - var(--sidebar-w) - 32px));
+    transform: translate(-50%, -12px);
+  }
+
+  .shell-desktop:has(.transfer-tray) .toast.visible {
+    transform: translate(-50%, 0);
+  }
 }
 
 /* ---------- tight windows (the 720×520 minimum) ---------- */
 
-
 @media (max-width: 880px) {
-  .sidebar {
-    width: 232px;
+  .shell-desktop {
+    --sidebar-w: 232px;
   }
 
   .split-detail {

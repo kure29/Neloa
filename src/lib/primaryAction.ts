@@ -1,4 +1,4 @@
-import type { PeerDevice, SelectedFile } from "../types";
+import type { PeerDevice, SelectedFile, TransportPreference } from "../types";
 import { formatBytes, peerIsCompatible } from "./format";
 
 export interface PrimaryAction {
@@ -10,7 +10,7 @@ export interface PrimaryAction {
 }
 
 /**
- * The send button has seven distinct states. Resolving them in one place keeps
+ * The send button has distinct states. Resolving them in one place keeps
  * the label, the disabled flag and the explanatory line from drifting apart.
  */
 export function resolvePrimaryAction(input: {
@@ -19,8 +19,9 @@ export function resolvePrimaryAction(input: {
   files: SelectedFile[];
   busyPairing: boolean;
   busyFile: boolean;
+  transportPreference?: TransportPreference;
 }): PrimaryAction {
-  const { peer, trusted, files, busyPairing, busyFile } = input;
+  const { peer, trusted, files, busyPairing, busyFile, transportPreference } = input;
 
   if (busyPairing) {
     return { label: "建立通道…", disabled: true, hint: "正在与对方协商加密会话", tone: "neutral" };
@@ -40,6 +41,14 @@ export function resolvePrimaryAction(input: {
     };
   }
   if (!trusted) {
+    if (transportPreference === "ask") {
+      return {
+        label: "请先选择连接方式",
+        disabled: true,
+        hint: `请先为 ${peer.name} 选择连接方式，再核对六位数字完成配对`,
+        tone: "warn",
+      };
+    }
     return {
       label: "配对",
       disabled: false,
@@ -51,8 +60,18 @@ export function resolvePrimaryAction(input: {
     return {
       label: "选择文件",
       disabled: false,
-      hint: `已与 ${peer.name} 配对，下一步选择要发送的文件`,
-      tone: "ok",
+      hint: transportPreference === "ask"
+        ? `已与 ${peer.name} 配对，可先选择文件并在上方选择连接方式`
+        : `已与 ${peer.name} 配对，下一步选择要发送的文件`,
+      tone: transportPreference === "ask" ? "warn" : "ok",
+    };
+  }
+  if (transportPreference === "ask") {
+    return {
+      label: "请先选择连接方式",
+      disabled: true,
+      hint: `请先为 ${peer.name} 选择连接方式后再发送`,
+      tone: "warn",
     };
   }
   const totalSize = files.reduce((total, file) => total + file.size, 0);

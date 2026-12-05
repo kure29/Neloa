@@ -19,6 +19,11 @@ function beginDrag(event: ReactMouseEvent<HTMLElement>) {
   void startWindowDragging();
 }
 
+function toggleMaximize(event: ReactMouseEvent<HTMLElement>) {
+  if ((event.target as HTMLElement).closest("button, nav, [data-no-drag]")) return;
+  void performWindowAction("maximize");
+}
+
 /**
  * A full-height sidebar holds the devices, the other two destinations and
  * this device's own status; the main pane shows the chosen device, the
@@ -90,24 +95,33 @@ export function DesktopShell({ app }: { app: NeloaState }) {
 
       <aside className="sidebar" aria-label="设备与导航">
         {/* The sidebar's top strip is the window's drag handle on its side. */}
-        <div className="sidebar-top" onMouseDown={beginDrag}>
+        <div className="sidebar-top" onMouseDown={beginDrag} onDoubleClick={toggleMaximize}>
           {isMac ? (
             <div className="traffic-lights" aria-label="窗口控制">
               <button
+                type="button"
                 className="traffic close"
                 aria-label="关闭窗口"
                 onClick={() => void performWindowAction("close")}
-              />
+              >
+                <span className="traffic-glyph" aria-hidden="true">×</span>
+              </button>
               <button
+                type="button"
                 className="traffic minimize"
                 aria-label="最小化窗口"
                 onClick={() => void performWindowAction("minimize")}
-              />
+              >
+                <span className="traffic-glyph" aria-hidden="true">−</span>
+              </button>
               <button
+                type="button"
                 className="traffic maximize"
                 aria-label="最大化窗口"
                 onClick={() => void performWindowAction("maximize")}
-              />
+              >
+                <span className="traffic-glyph" aria-hidden="true">+</span>
+              </button>
             </div>
           ) : (
             <span className="brand-lockup">
@@ -158,7 +172,7 @@ export function DesktopShell({ app }: { app: NeloaState }) {
       </aside>
 
       <div className="desktop-main">
-        <div className="main-top" onMouseDown={beginDrag}>
+        <div className="main-top" onMouseDown={beginDrag} onDoubleClick={toggleMaximize}>
           {!isMac && (
             <div className="window-controls">
               <button aria-label="最小化窗口" onClick={() => void performWindowAction("minimize")}>

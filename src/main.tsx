@@ -2,7 +2,10 @@ import { StrictMode, useEffect } from "react";
 import { createRoot, type Root } from "react-dom/client";
 
 import { isDesktopRuntime } from "./bridge";
+import { applyThemePreference, loadThemePreference } from "./lib/theme";
 import { useNeloa } from "./lib/useNeloa";
+
+applyThemePreference(loadThemePreference());
 import { DesktopShell } from "./shell/DesktopShell";
 import { MobileShell } from "./shell/MobileShell";
 import { ShellProvider } from "./ui/kit";

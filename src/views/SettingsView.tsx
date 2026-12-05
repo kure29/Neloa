@@ -1,17 +1,19 @@
 import { useEffect, useState, type FormEvent, type ReactNode } from "react";
 
 import { errorMessage, formatBytes, formatTime, platformLabel } from "../lib/format";
+import type { ThemePreference } from "../lib/theme";
 import type { NeloaState } from "../lib/useNeloa";
 import type { DiagnosticState, TrustedDevice } from "../types";
+import { AliasEditorSheet } from "../ui/AliasEditorSheet";
 import { Icon } from "../ui/icons";
 import {
   Badge,
   Button,
   Card,
   DeviceAvatar,
+  IconButton,
   PageHeader,
   SectionTitle,
-  Sheet,
   StatusDot,
   Switch,
   cx,
@@ -41,6 +43,12 @@ const CHECK_DISPLAY_LABEL: Record<string, string> = {
   relay: "自建中继",
 };
 
+const THEME_OPTIONS: Array<{ id: ThemePreference; label: string }> = [
+  { id: "system", label: "跟随系统" },
+  { id: "light", label: "浅色" },
+  { id: "dark", label: "深色" },
+];
+
 function Row({
   title,
   description,
@@ -69,12 +77,12 @@ export function SettingsView({ app }: { app: NeloaState }) {
   const [relayEnabled, setRelayEnabled] = useState(relay.enabled);
   const [relayUrl, setRelayUrl] = useState(relay.url);
   const [relayToken, setRelayToken] = useState("");
+  const [showRelayToken, setShowRelayToken] = useState(false);
   const [relayFormError, setRelayFormError] = useState("");
   const [relaySaved, setRelaySaved] = useState(false);
   const [relayEditing, setRelayEditing] = useState(!(relay.hasToken && relay.url));
   const [trustedDeviceEditor, setTrustedDeviceEditor] = useState<TrustedDevice | null>(null);
-  const [trustedAlias, setTrustedAlias] = useState("");
-  const [trustedAliasError, setTrustedAliasError] = useState("");
+  const [confirmRevokeId, setConfirmRevokeId] = useState<string | null>(null);
   const problemChecks = diagnostics.checks.filter(
     (check) => check.state === "warning" || check.state === "error",
   );
@@ -110,6 +118,12 @@ export function SettingsView({ app }: { app: NeloaState }) {
     return () => window.clearTimeout(timer);
   }, [relaySaved]);
 
+  useEffect(() => {
+    if (!confirmRevokeId) return;
+    const timer = window.setTimeout(() => setConfirmRevokeId(null), 3000);
+    return () => window.clearTimeout(timer);
+  }, [confirmRevokeId]);
+
   const submitDeviceName = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
     const normalized = deviceName.trim();
@@ -137,6 +151,7 @@ export function SettingsView({ app }: { app: NeloaState }) {
     try {
       await app.configureRelay(relayEnabled, relayUrl, relayToken);
       setRelayToken("");
+      setShowRelayToken(false);
       setRelaySaved(true);
       setRelayEditing(false);
     } catch (error) {
@@ -174,41 +189,49 @@ export function SettingsView({ app }: { app: NeloaState }) {
     setRelayEnabled(relay.enabled);
     setRelayUrl(relay.url);
     setRelayToken("");
+    setShowRelayToken(false);
     setRelayFormError("");
     setRelaySaved(false);
     setRelayEditing(!relayConfigured);
   };
 
-  const openTrustedAliasEditor = (device: TrustedDevice) => {
-    setTrustedDeviceEditor(device);
-    setTrustedAlias(device.alias?.trim() ?? "");
-    setTrustedAliasError("");
-  };
+  const handleRelaySwitchToggle = () => {
+    const nextEnabled = !relayEnabled;
+    setRelayFormError("");
+    setRelaySaved(false);
 
-  const submitTrustedAlias = async (event: FormEvent<HTMLFormElement>) => {
-    event.preventDefault();
-    if (!trustedDeviceEditor) return;
-    const normalized = trustedAlias.trim();
-    setTrustedAliasError("");
-    if ([...normalized].length > 32) {
-      setTrustedAliasError("设备备注最多 32 个字符");
+    // Turning off an active relay, or turning back on an already-configured
+    // relay, applies immediately — matching the clipboard switch's behavior.
+    if (!nextEnabled && relay.enabled) {
+      setRelayEnabled(false);
+      setRelayToken("");
+      setShowRelayToken(false);
+      setRelayEditing(false);
+      void app.configureRelay(false, relay.url, "").catch((error) => {
+        setRelayEnabled(true);
+        setRelayFormError(errorMessage(error));
+      });
       return;
     }
-    if (/\p{Cc}/u.test(normalized)) {
-      setTrustedAliasError("设备备注不能包含控制字符");
+
+    if (nextEnabled && relayConfigured && !relayDirty) {
+      setRelayEnabled(true);
+      setRelayEditing(false);
+      void app.configureRelay(true, relay.url, "").catch((error) => {
+        setRelayEnabled(false);
+        setRelayEditing(true);
+        setRelayFormError(errorMessage(error));
+      });
       return;
     }
-    try {
-      await app.renameTrustedDevice(trustedDeviceEditor.id, normalized);
-      setTrustedDeviceEditor(null);
-    } catch (error) {
-      setTrustedAliasError(errorMessage(error));
-    }
+
+    setRelayEnabled(nextEnabled);
+    setRelayEditing(nextEnabled);
   };
 
   return (
     <div className="page">
-      <PageHeader title="设置" subtitle="本机名称、剪贴板、连接与已信任的设备" />
+      <PageHeader title="设置" subtitle="本机名称、外观、剪贴板、连接与已信任的设备" />
       <SectionTitle title="本机" />
       <Card>
         <form
@@ -257,6 +280,26 @@ export function SettingsView({ app }: { app: NeloaState }) {
             )}
           </div>
         </form>
+
+        <div className="row theme-row">
+          <div className="row-body">
+            <strong>外观</strong>
+            <span>选择界面的浅色或深色主题</span>
+          </div>
+          <div className="segmented" role="group" aria-label="界面外观">
+            {THEME_OPTIONS.map((option) => (
+              <button
+                key={option.id}
+                type="button"
+                className={cx("segment", app.theme === option.id && "active")}
+                aria-pressed={app.theme === option.id}
+                onClick={() => app.setTheme(option.id)}
+              >
+                {option.label}
+              </button>
+            ))}
+          </div>
+        </div>
       </Card>
 
       <SectionTitle
@@ -293,7 +336,9 @@ export function SettingsView({ app }: { app: NeloaState }) {
                   : "warn"}
             />
             <div className="row-body">
-              <strong className="truncate">{lastClipboardEvent.message}</strong>
+              <strong className="truncate" title={lastClipboardEvent.message}>
+                {lastClipboardEvent.message}
+              </strong>
               <span className="truncate">
                 {lastClipboardEvent.peerName} · {formatBytes(lastClipboardEvent.bytes)} ·{" "}
                 {formatTime(lastClipboardEvent.atMs)}
@@ -326,12 +371,7 @@ export function SettingsView({ app }: { app: NeloaState }) {
                 checked={relayEnabled}
                 disabled={app.busyAction === "relay"}
                 label={relayEnabled ? "关闭自建中继" : "启用自建中继"}
-                onChange={() => {
-                  setRelayEnabled((enabled) => !enabled);
-                  setRelayEditing(true);
-                  setRelayFormError("");
-                  setRelaySaved(false);
-                }}
+                onChange={handleRelaySwitchToggle}
               />
             </div>
 
@@ -354,25 +394,35 @@ export function SettingsView({ app }: { app: NeloaState }) {
                   />
                   <small id="relay-url-hint">公网必须使用 wss://；省略路径时自动补全。</small>
                 </label>
-                <label className="setting-field">
-                  <span>访问令牌</span>
-                  <input
-                    type="password"
-                    value={relayToken}
-                    autoComplete="off"
-                    maxLength={512}
-                    placeholder={relay.hasToken ? "已安全保存；留空表示不更换" : "至少 32 个字符"}
-                    spellCheck={false}
-                    required={!relay.hasToken}
-                    aria-describedby="relay-token-hint"
-                    aria-invalid={Boolean(relayFormError)}
-                    onChange={(event) => {
-                      setRelayToken(event.target.value);
-                      setRelaySaved(false);
-                    }}
-                  />
+                <div className="setting-field">
+                  <label htmlFor="relay-token-input">访问令牌</label>
+                  <div className="input-with-action">
+                    <input
+                      id="relay-token-input"
+                      type={showRelayToken ? "text" : "password"}
+                      value={relayToken}
+                      autoComplete="off"
+                      maxLength={512}
+                      placeholder={relay.hasToken ? "已安全保存；留空表示不更换" : "至少 32 个字符"}
+                      spellCheck={false}
+                      required={!relay.hasToken}
+                      aria-describedby="relay-token-hint"
+                      aria-invalid={Boolean(relayFormError)}
+                      onChange={(event) => {
+                        setRelayToken(event.target.value);
+                        setRelaySaved(false);
+                      }}
+                    />
+                    <IconButton
+                      type="button"
+                      className="input-action-btn"
+                      icon={showRelayToken ? "eyeOff" : "eye"}
+                      label={showRelayToken ? "隐藏访问令牌" : "显示访问令牌"}
+                      onClick={() => setShowRelayToken((visible) => !visible)}
+                    />
+                  </div>
                   <small id="relay-token-hint">令牌只保存在系统凭据库，不会在连接状态中显示。</small>
-                </label>
+                </div>
               </div>
             )}
 
@@ -384,9 +434,11 @@ export function SettingsView({ app }: { app: NeloaState }) {
 
             {relayDirty || (relayEnabled && relayEditing) ? (
               <div className="relay-actions">
-                <span>关闭中继不会影响局域网直连。</span>
+                <span className={cx(relayDirty && "tone-warn")}>
+                  {relayDirty ? "有未保存的更改，保存后生效。" : "关闭中继不会影响局域网直连。"}
+                </span>
                 <div className="relay-action-buttons">
-                  {relayConfigured && (
+                  {(relayConfigured || !relay.enabled) && (
                     <Button
                       type="button"
                       variant="ghost"
@@ -399,6 +451,7 @@ export function SettingsView({ app }: { app: NeloaState }) {
                   )}
                   <Button
                     type="submit"
+                    variant="primary"
                     size="sm"
                     disabled={app.busyAction === "relay" || !relayDirty}
                   >
@@ -417,7 +470,7 @@ export function SettingsView({ app }: { app: NeloaState }) {
                   setRelaySaved(false);
                 }}
               >
-                <span className="truncate">
+                <span className="truncate" title={relay.url || undefined}>
                   {relay.url || "尚未配置中继地址"}
                 </span>
                 <strong>
@@ -554,25 +607,39 @@ export function SettingsView({ app }: { app: NeloaState }) {
         ) : (
           security.trustedDevices.map((device) => {
             const online = app.discovery.peers.some((peer) => peer.id === device.id);
+            const armed = confirmRevokeId === device.id;
+            const subtitle = `${device.alias?.trim() ? `${device.name} · ` : ""}${platformLabel(device.platform)} · ${online ? "在线" : "离线"} · 最近连接 ${formatTime(device.lastVerifiedMs)}`;
             return (
               <div className="row" key={device.id}>
                 <DeviceAvatar platform={device.platform} size={38} online={online} trusted />
                 <div className="row-body">
-                  <strong className="truncate">{device.alias?.trim() || device.name}</strong>
-                  <span className="truncate">
-                    {device.alias?.trim() && `${device.name} · `}
-                    {platformLabel(device.platform)} · {online ? "在线" : "离线"} · 最近连接{" "}
-                    {formatTime(device.lastVerifiedMs)}
+                  <strong className="truncate" title={device.alias?.trim() || device.name}>
+                    {device.alias?.trim() || device.name}
+                  </strong>
+                  <span className="truncate" title={subtitle}>
+                    {subtitle}
                   </span>
                 </div>
                 <div className="trusted-device-actions">
-                  <Button size="sm" onClick={() => openTrustedAliasEditor(device)}>
+                  <Button size="sm" onClick={() => setTrustedDeviceEditor(device)}>
                     <Icon name="pencil" size={14} />
                     备注
                   </Button>
-                  <Button variant="danger" size="sm" onClick={() => void app.revoke(device)}>
+                  <Button
+                    variant="danger"
+                    size="sm"
+                    className={cx(armed && "btn-danger-armed")}
+                    onClick={() => {
+                      if (!armed) {
+                        setConfirmRevokeId(device.id);
+                        return;
+                      }
+                      setConfirmRevokeId(null);
+                      void app.revoke(device);
+                    }}
+                  >
                     <Icon name="trash" size={14} />
-                    移除
+                    {armed ? "再点一次移除" : "移除"}
                   </Button>
                 </div>
               </div>
@@ -587,74 +654,11 @@ export function SettingsView({ app }: { app: NeloaState }) {
       <p className="page-footnote">Neloa {app.local?.version ?? "0.1.13"}</p>
 
       {trustedDeviceEditor && !app.pairing && app.fileOffers.length === 0 && (
-        <Sheet labelledBy="settings-alias-sheet-title" className="sheet-alias">
-          <div className="sheet-head">
-            <DeviceAvatar platform={trustedDeviceEditor.platform} size={42} />
-            <div>
-              <h2 id="settings-alias-sheet-title">设备备注</h2>
-              <p>{trustedDeviceEditor.name} · {platformLabel(trustedDeviceEditor.platform)}</p>
-            </div>
-          </div>
-          <form
-            className="alias-form"
-            aria-busy={app.busyAction === "alias"}
-            onSubmit={(event) => void submitTrustedAlias(event)}
-          >
-            <label className="setting-field">
-              <span>在这台设备上显示为</span>
-              <input
-                value={trustedAlias}
-                autoComplete="off"
-                maxLength={32}
-                placeholder={trustedDeviceEditor.name}
-                aria-describedby="settings-alias-hint"
-                aria-invalid={Boolean(trustedAliasError)}
-                onChange={(event) => {
-                  setTrustedAlias(event.target.value);
-                  setTrustedAliasError("");
-                }}
-              />
-              <small id="settings-alias-hint">设备离线时也可以修改；备注只保存在本机。</small>
-              {trustedAliasError && (
-                <small className="setting-field-error" role="alert">{trustedAliasError}</small>
-              )}
-            </label>
-            {trustedDeviceEditor.alias?.trim() && (
-              <Button
-                type="button"
-                variant="ghost"
-                size="sm"
-                className="alias-reset"
-                disabled={app.busyAction === "alias" || trustedAlias.length === 0}
-                onClick={() => {
-                  setTrustedAlias("");
-                  setTrustedAliasError("");
-                }}
-              >
-                恢复原名称
-              </Button>
-            )}
-            <div className="sheet-actions">
-              <Button
-                type="button"
-                disabled={app.busyAction === "alias"}
-                onClick={() => setTrustedDeviceEditor(null)}
-              >
-                取消
-              </Button>
-              <Button
-                type="submit"
-                variant="primary"
-                disabled={
-                  app.busyAction === "alias"
-                  || trustedAlias.trim() === (trustedDeviceEditor.alias?.trim() ?? "")
-                }
-              >
-                {app.busyAction === "alias" ? "保存中…" : "保存备注"}
-              </Button>
-            </div>
-          </form>
-        </Sheet>
+        <AliasEditorSheet
+          app={app}
+          device={trustedDeviceEditor}
+          onClose={() => setTrustedDeviceEditor(null)}
+        />
       )}
     </div>
   );
