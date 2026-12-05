@@ -233,20 +233,25 @@ export function DeviceAvatar({
  * markup, same children, so the pairing and file-offer flows have one
  * implementation across all three platforms.
  *
- * There is deliberately no dismiss-on-backdrop: both flows are security
- * decisions that must be answered explicitly.
+ * Security-decision sheets omit `onDismiss` so they must be answered
+ * explicitly; form sheets (such as alias editing) pass `onDismiss` to allow
+ * Escape and backdrop dismissal.
  */
 export function Sheet({
   labelledBy,
   className,
+  onDismiss,
   children,
 }: {
   labelledBy: string;
   className?: string;
+  onDismiss?: () => void;
   children: ReactNode;
 }) {
   const shell = useShell();
   const cardRef = useRef<HTMLDivElement>(null);
+  const dismissRef = useRef(onDismiss);
+  dismissRef.current = onDismiss;
 
   useLayoutEffect(() => {
     const card = cardRef.current;
@@ -274,9 +279,16 @@ export function Sheet({
     background.forEach((element) => {
       element.inert = true;
     });
-    card.focus();
+    const autoFocusTarget = card.querySelector<HTMLElement>("[data-autofocus]:not(:disabled)");
+    (autoFocusTarget ?? card).focus();
 
-    const trapFocus = (event: KeyboardEvent) => {
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape" && dismissRef.current) {
+        event.preventDefault();
+        event.stopPropagation();
+        dismissRef.current();
+        return;
+      }
       if (event.key !== "Tab") return;
       const focusable = Array.from(card.querySelectorAll<HTMLElement>(
         "button:not(:disabled), input:not(:disabled), select:not(:disabled), textarea:not(:disabled), a[href], [tabindex]:not([tabindex='-1'])",
@@ -300,9 +312,9 @@ export function Sheet({
       }
     };
 
-    card.addEventListener("keydown", trapFocus);
+    card.addEventListener("keydown", handleKeyDown);
     return () => {
-      card.removeEventListener("keydown", trapFocus);
+      card.removeEventListener("keydown", handleKeyDown);
       background.forEach((element, index) => {
         element.inert = previousInert[index];
       });
@@ -314,7 +326,12 @@ export function Sheet({
   }, []);
 
   return (
-    <div className={cx("scrim", shell === "mobile" && "scrim-bottom")}>
+    <div
+      className={cx("scrim", shell === "mobile" && "scrim-bottom")}
+      onClick={(event) => {
+        if (onDismiss && event.target === event.currentTarget) onDismiss();
+      }}
+    >
       <div
         ref={cardRef}
         className={cx("sheet", className)}

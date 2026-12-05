@@ -51,7 +51,10 @@ export type IconName =
   | "folder"
   | "info"
   | "minimize"
-  | "maximize";
+  | "maximize"
+  | "eye"
+  | "eyeOff"
+  | "search";
 
 const PATHS: Record<IconName, ReactNode> = {
   laptop: (
@@ -294,6 +297,25 @@ const PATHS: Record<IconName, ReactNode> = {
   ),
   minimize: <path d="M4.5 10h11" />,
   maximize: <rect x="5" y="5" width="10" height="10" rx="1.6" />,
+  eye: (
+    <>
+      <path d="M2.4 10s2.8-5 7.6-5 7.6 5 7.6 5-2.8 5-7.6 5-7.6-5-7.6-5z" />
+      <circle cx="10" cy="10" r="2.2" />
+    </>
+  ),
+  eyeOff: (
+    <>
+      <path d="M3.2 3.2l13.6 13.6" />
+      <path d="M8.5 5.2A7.5 7.5 0 0 1 10 5c4.8 0 7.6 5 7.6 5a13.2 13.2 0 0 1-2.5 3.1" />
+      <path d="M5.4 6.6A13 13 0 0 0 2.4 10s2.8 5 7.6 5a7.5 7.5 0 0 0 2.9-.6" />
+    </>
+  ),
+  search: (
+    <>
+      <circle cx="8.8" cy="8.8" r="5.3" />
+      <path d="M12.8 12.8l4.1 4.1" />
+    </>
+  ),
 };
 
 export function Icon({

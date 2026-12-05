@@ -71,6 +71,31 @@
   font-weight: 500;
 }
 
+.tabbar-icon {
+  position: relative;
+  display: inline-grid;
+  place-items: center;
+}
+
+.tabbar-badge {
+  position: absolute;
+  top: -5px;
+  right: -12px;
+  display: grid;
+  place-items: center;
+  min-width: 17px;
+  height: 17px;
+  padding: 0 4px;
+  border: 2px solid var(--paper-0);
+  border-radius: var(--r-pill);
+  background: var(--accent);
+  color: var(--on-accent);
+  font-size: 10px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  line-height: 1;
+}
+
 /* ---------- layout ---------- */
 
 .shell-mobile .page {
@@ -95,11 +120,6 @@
 .shell-mobile .peer-row-main {
   min-height: 60px;
   padding: var(--s2);
-}
-
-.shell-mobile .peer-more {
-  width: 44px;
-  height: 44px;
 }
 
 .shell-mobile .peer-transport-control {
@@ -179,6 +199,36 @@
   padding-inline: var(--s3);
 }
 
+.shell-mobile .history-toolbar {
+  flex-direction: column;
+  align-items: stretch;
+  gap: var(--s2);
+}
+
+.shell-mobile .history-search {
+  flex: none;
+  max-width: none;
+  height: 44px;
+}
+
+.shell-mobile .history-search input {
+  font-size: 16px;
+}
+
+.shell-mobile .history-search-clear {
+  width: 36px;
+  height: 36px;
+}
+
+.shell-mobile .input-action-btn {
+  width: 40px;
+  height: 40px;
+}
+
+.shell-mobile .input-with-action input {
+  padding-right: 48px;
+}
+
 .shell-mobile .record-actions {
   gap: var(--s1);
 }
@@ -239,17 +289,12 @@
   min-height: 56px;
 }
 
-.shell-mobile .diagnostic-support {
-  align-items: stretch;
-  flex-direction: column;
-}
-
-.shell-mobile .diagnostic-support .btn {
-  width: 100%;
-}
-
 .shell-mobile .send-dock {
+  position: sticky;
+  bottom: var(--s2);
+  z-index: 20;
   grid-template-columns: 1fr;
+  box-shadow: var(--elev-2);
 }
 
 .shell-mobile .dock-guidance {
@@ -297,6 +342,11 @@
   bottom: auto;
   left: var(--s3);
   width: auto;
+  max-height: calc(100dvh - var(--header-h) - var(--tabbar-h) - var(--s4));
+}
+
+.shell-mobile .transfer-tray-more {
+  height: 40px;
 }
 
 .shell-mobile .toast {

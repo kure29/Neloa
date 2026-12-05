@@ -108,17 +108,75 @@ export function FileOfferSheet({ app }: { app: NeloaState }) {
  */
 export function TransferTray({ app }: { app: NeloaState }) {
   const shell = useShell();
+  const [expanded, setExpanded] = useState(false);
+  const [collapsed, setCollapsed] = useState(false);
   // The desktop device page shows the selected device's transfers inline.
   const inlinePeerId = shell === "desktop" && app.view === "radar" ? app.selectedPeerId : null;
   const transfers = app.transfers.filter((transfer) => transfer.peerId !== inlinePeerId);
+  const limit = shell === "mobile" ? 2 : 3;
+
+  useEffect(() => {
+    if (transfers.length <= limit) setExpanded(false);
+    if (transfers.length === 0) setCollapsed(false);
+  }, [transfers.length, limit]);
+
   if (transfers.length === 0) return null;
-  const visible = transfers.slice(0, shell === "mobile" ? 2 : 3);
+
+  if (shell === "mobile" && collapsed) {
+    const primary = transfers[0];
+    const totalBytes = transfers.reduce((sum, item) => sum + item.size, 0);
+    const doneBytes = transfers.reduce((sum, item) => sum + item.transferred, 0);
+    const overallPercent = totalBytes > 0
+      ? Math.min(100, Math.round((doneBytes / totalBytes) * 100))
+      : transferPercent(primary);
+    return (
+      <aside className="transfer-tray transfer-tray-collapsed" aria-label="进行中的文件传输">
+        <button
+          type="button"
+          className="transfer-pill"
+          onClick={() => setCollapsed(false)}
+          aria-expanded={false}
+        >
+          <span className={cx("transfer-direction", primary.direction)}>
+            <Icon name={primary.direction === "sent" ? "sent" : "received"} size={14} />
+          </span>
+          <span className="truncate">
+            {transfers.length === 1
+              ? `${primary.name} · ${overallPercent}%`
+              : `${transfers.length} 个传输进行中 · ${overallPercent}%`}
+          </span>
+          <span className="transfer-pill-action">
+            展开
+            <Icon name="chevron" size={13} />
+          </span>
+        </button>
+      </aside>
+    );
+  }
+
+  const visible = expanded ? transfers : transfers.slice(0, limit);
+  const hiddenCount = transfers.length - visible.length;
 
   return (
     <aside className="transfer-tray" aria-label="进行中的文件传输">
+      {shell === "mobile" && (
+        <div className="transfer-tray-bar">
+          <span>{transfers.length} 个传输进行中</span>
+          <button
+            type="button"
+            className="row-action"
+            onClick={() => setCollapsed(true)}
+            aria-expanded={true}
+          >
+            收起
+          </button>
+        </div>
+      )}
       {visible.map((transfer) => {
         const percent = transferPercent(transfer);
         const stage = transferStageLabel(transfer);
+        const indeterminate = transfer.stage !== "transferring";
+        const subtitle = `${stage} · ${transfer.peerName}`;
 
         return (
           <article className="transfer" key={transfer.transferId}>
@@ -127,9 +185,9 @@ export function TransferTray({ app }: { app: NeloaState }) {
                 <Icon name={transfer.direction === "sent" ? "sent" : "received"} size={15} />
               </span>
               <div className="row-body">
-                <strong className="truncate">{transfer.name}</strong>
-                <span className="truncate">
-                  {stage} · {transfer.peerName}
+                <strong className="truncate" title={transfer.name}>{transfer.name}</strong>
+                <span className="truncate" title={subtitle}>
+                  {subtitle}
                 </span>
               </div>
               <IconButton
@@ -140,14 +198,14 @@ export function TransferTray({ app }: { app: NeloaState }) {
             </div>
 
             <div
-              className="progress-track"
+              className={cx("progress-track", indeterminate && "indeterminate")}
               role="progressbar"
               aria-label={`${transfer.name} ${stage}`}
               aria-valuemin={0}
               aria-valuemax={100}
-              aria-valuenow={percent}
+              aria-valuenow={indeterminate ? undefined : percent}
             >
-              <span style={{ transform: `scaleX(${percent / 100})` }} />
+              <span style={indeterminate ? undefined : { transform: `scaleX(${percent / 100})` }} />
             </div>
 
             <div className="progress-meta mono">
@@ -163,6 +221,15 @@ export function TransferTray({ app }: { app: NeloaState }) {
           </article>
         );
       })}
+      {(hiddenCount > 0 || expanded) && (
+        <button
+          type="button"
+          className="transfer-tray-more"
+          onClick={() => setExpanded((current) => !current)}
+        >
+          {expanded ? "收起多余任务" : `展开另外 ${hiddenCount} 个进行中的传输`}
+        </button>
+      )}
     </aside>
   );
 }
