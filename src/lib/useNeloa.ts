@@ -820,7 +820,9 @@ export function useNeloa() {
     submitPairing,
     fileOffers,
     submitFileOffer,
-    transfers: Object.values(fileTransfers),
+    transfers: Object.values(fileTransfers).sort(
+      (a, b) => Number(a.stage === "queued") - Number(b.stage === "queued"),
+    ),
     cancelTransfer,
     history,
     retryTransfer,

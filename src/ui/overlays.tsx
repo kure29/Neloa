@@ -112,11 +112,10 @@ export function TransferTray({ app }: { app: NeloaState }) {
   const inlinePeerId = shell === "desktop" && app.view === "radar" ? app.selectedPeerId : null;
   const transfers = app.transfers.filter((transfer) => transfer.peerId !== inlinePeerId);
   if (transfers.length === 0) return null;
-  const visible = transfers.slice(0, shell === "mobile" ? 2 : 3);
 
   return (
     <aside className="transfer-tray" aria-label="进行中的文件传输">
-      {visible.map((transfer) => {
+      {transfers.map((transfer) => {
         const percent = transferPercent(transfer);
         const stage = transferStageLabel(transfer);
 

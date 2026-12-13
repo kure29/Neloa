@@ -55,7 +55,9 @@ export function DeviceList({ app }: { app: NeloaState }) {
     const subtitle = !compatible
       ? "版本不兼容"
       : transfer
-        ? `${transfer.direction === "sent" ? "正在发送" : "正在接收"} ${transferPercent(transfer)}%`
+        ? transfer.stage === "queued" || transfer.stage === "connecting"
+          ? transferStageLabel(transfer)
+          : `${transfer.direction === "sent" ? "正在发送" : "正在接收"} ${transferPercent(transfer)}%`
         : trusted
           ? `${TRANSPORT_LABELS[app.transportPreferenceFor(peer.id)]} · 在线`
           : `${platformLabel(peer.platform)} · 未配对`;

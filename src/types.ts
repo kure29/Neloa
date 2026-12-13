@@ -68,7 +68,7 @@ export interface TransferRecord {
 }
 
 export type FileTransferStatus = "completed" | "failed" | "cancelled" | "rejected";
-export type FileTransferStage = "hashing" | "waiting" | "transferring" | "verifying";
+export type FileTransferStage = "queued" | "connecting" | "hashing" | "waiting" | "transferring" | "verifying";
 
 export interface FileOffer {
   transferId: string;

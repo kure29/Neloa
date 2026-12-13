@@ -132,3 +132,28 @@ test('send response does not resurrect an already failed transfer', async () => 
   assert.equal(current.transfers.length, 0);
   assert.equal(current.history[0].status, 'failed');
 });
+
+test('queued sends remain cancellable and active transfers stay above the queue', async () => {
+  const app = mountApp();
+  const progress = (id, stage) => app.emit('onFileTransferProgress', {
+    ...offer(id), direction: 'sent', stage, transferred: 0, bytesPerSecond: 0,
+  });
+  progress('A', 'queued');
+  progress('B', 'queued');
+  progress('C', 'transferring');
+  const order = () => Array.from(app.render().transfers, item => item.transferId);
+  assert.deepEqual(order(), ['C', 'A', 'B']);
+
+  app.bridge.cancelFileTransfer = async id => {
+    assert.equal(id, 'A');
+    app.emit('onFileTransferResult', result('cancelled', 'sent'));
+    return true;
+  };
+  await app.render().cancelTransfer('A');
+  assert.deepEqual(order(), ['C', 'B']);
+  assert.equal(app.render().history[0].status, 'cancelled');
+  progress('B', 'connecting');
+  progress('B', 'waiting');
+  assert.equal(app.render().transfers.find(item => item.transferId === 'B').stage, 'waiting');
+  assert.equal(app.render().transfers.length, 2);
+});

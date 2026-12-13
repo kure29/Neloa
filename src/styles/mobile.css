@@ -292,6 +292,7 @@
  */
 .shell-mobile .transfer-tray {
   position: fixed;
+  max-height: min(236px, 36dvh);
   top: calc(var(--header-h) + var(--s2));
   right: var(--s3);
   bottom: auto;
