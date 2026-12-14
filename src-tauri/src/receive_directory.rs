@@ -8,7 +8,36 @@ pub(crate) struct Destination {
     pub custom: bool,
 }
 
+fn check_capacity(needed: u64, available: Option<u64>) -> Result<(), String> {
+    if let Some(bytes) = available {
+        if needed > bytes {
+            return Err(format!(
+                "接收目录空间不足，还需 {} MiB",
+                (needed - bytes).div_ceil(1024 * 1024)
+            ));
+        }
+    }
+    Ok(())
+}
+
 impl Destination {
+    // Query the nearest existing parent before consent without creating a directory.
+    // Filesystems that cannot report capacity still get normal write error handling.
+    pub async fn available(&self) -> Option<u64> {
+        let path = self.path.clone();
+        tokio::task::spawn_blocking(move || {
+            let existing = path.ancestors().find(|p| p.exists())?;
+            fs2::available_space(existing).ok()
+        })
+        .await
+        .ok()
+        .flatten()
+    }
+
+    pub async fn check_space(&self, size: u64) -> Result<(), String> {
+        check_capacity(size, self.available().await)
+    }
+
     pub async fn prepare(&self) -> Result<(), String> {
         if self.custom {
             if !tokio::fs::metadata(&self.path)
@@ -104,6 +133,27 @@ pub(crate) async fn receive_directory(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn capacity_check_handles_unknown_empty_and_large_files() {
+        assert!(check_capacity(0, Some(0)).is_ok());
+        assert!(check_capacity(1, Some(0)).is_err());
+        assert!(check_capacity(u64::MAX, Some(1)).is_err());
+        assert!(check_capacity(1024, Some(1024)).is_ok());
+        assert!(check_capacity(1024, None).is_ok());
+    }
+
+    #[tokio::test]
+    async fn space_probe_does_not_create_the_receive_directory() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("pending");
+        let destination = Destination {
+            path: path.clone(),
+            custom: false,
+        };
+        assert!(destination.available().await.is_some());
+        assert!(!path.exists());
+    }
 
     #[tokio::test]
     async fn missing_custom_directory_never_redirects_or_recreates() {

@@ -73,6 +73,15 @@ export function FileOfferSheet({ app }: { app: NeloaState }) {
         </div>
       </div>
 
+      {offer.availableBytes != null && (
+        <div className="sheet-detail">
+          <span>剩余空间</span>
+          <span>{formatBytes(offer.availableBytes)}</span>
+        </div>
+      )}
+      {offer.availableBytes != null && offer.availableBytes < files.reduce((sum, item) => sum + item.size, 0) && (
+        <p className="setting-field-error" role="alert">空间可能不足。请先腾出空间，每个文件在开始接收前会重新检查。</p>
+      )}
       {offer.batch ? (
         <div className="batch-files">
           {files.map((file, index) => (
