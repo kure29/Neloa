@@ -13,6 +13,10 @@ title: Sending and receiving files
 
 The line above the send button tells you what this step will actually do, for example "sending 24.6 MB to Surface Laptop, end-to-end encrypted". When the button is unavailable, the same line explains why.
 
+## Sending folders
+
+On desktop, select or drop a folder. Sending creates a temporary ZIP containing the directory tree, empty directories and hidden files. Allow about as much free space as the folder occupies. Links and special files stop packaging. Queues containing folders use individual offers. The recipient unpacks the verified ZIP manually.
+
 ## Receiving
 
 The receiving side never saves anything automatically. When both devices support batch consent, review the names, sizes and total before accepting or rejecting the entire batch. The decision covers each listed item once and expires after 30 minutes. Older devices still prompt for each file. Single-file offers show the following details.

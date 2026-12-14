@@ -528,7 +528,7 @@ export async function onWindowMaximizedChange(
   return appWindow.onResized(() => void publish());
 }
 
-export async function startFileTransfer(peerId: string, path: string, batch?: FileBatch): Promise<string> {
+export async function startFileTransfer(peerId: string, path: string, batch?: FileBatch, folder = false): Promise<string> {
   if (!isDesktopRuntime) {
     const trusted = previewTrustedDevices.find((device) => device.id === peerId);
     if (!trusted) throw new Error("请先完成设备配对");
@@ -577,7 +577,7 @@ export async function startFileTransfer(peerId: string, path: string, batch?: Fi
     });
     return transferId;
   }
-  return invoke<string>("start_file_transfer", { peerId, path, batch });
+  return invoke<string>("start_file_transfer", { peerId, path, batch, folder });
 }
 
 export async function decideFileOffer(transferId: string, accepted: boolean): Promise<void> {
@@ -673,7 +673,7 @@ export async function inspectFilePaths(paths: string[]): Promise<FileInspectionR
   };
 }
 
-export async function chooseFiles(): Promise<FileInspectionResult | null> {
+export async function chooseFiles(folder = false): Promise<FileInspectionResult | null> {
   if (!isDesktopRuntime) {
     return {
       files: [
@@ -691,6 +691,10 @@ export async function chooseFiles(): Promise<FileInspectionResult | null> {
       rejected: 0,
       omitted: 0,
     };
+  }
+  if (folder) {
+    const path = await open({ directory: true, multiple: false, title: "选择文件夹，将打包为 ZIP 发送" });
+    return path ? inspectFilePaths([path]) : null;
   }
   const selection = await open({
     multiple: true,

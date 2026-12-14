@@ -1925,7 +1925,7 @@ async fn open_transfer_source(source: TransferSource) -> Result<File, TransferFa
         TransferSource::Path(path) => File::open(path)
             .await
             .map_err(|error| TransferFailure::failed(format!("无法打开待发送文件：{error}"))),
-        #[cfg(any(target_os = "android", test))]
+        #[cfg(any(desktop, target_os = "android", test))]
         TransferSource::Opened(file) => Ok(File::from_std(file)),
     }
 }

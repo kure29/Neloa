@@ -472,8 +472,8 @@ export function useNeloa() {
     [selectedPeerForAction, selectedPeerTrusted, selectedFiles, busyAction],
   );
 
-  const pickFiles = useCallback(async () => {
-    const selection = await chooseFiles();
+  const pickFiles = useCallback(async (folder = false) => {
+    const selection = await chooseFiles(folder);
     if (!selection) {
       if (!isDesktopRuntime) showToast("桌面应用中会打开系统文件选择器");
       return;
@@ -568,7 +568,8 @@ export function useNeloa() {
     const startedPaths = new Set<string>();
     let lastError = "";
     try {
-      const manifest = files.length > 1
+      // Folder sizes are estimates until ZIP finalization. Never authorize an estimated manifest.
+      const manifest = files.length > 1 && !files.some(file => file.folder)
         ? {
             id: Array.from(crypto.getRandomValues(new Uint8Array(16)), b => b.toString(16).padStart(2, "0")).join(""),
             files: files.map(({ name, size }) => ({ name, size })),
@@ -578,7 +579,7 @@ export function useNeloa() {
         try {
           // Progress and terminal events own transfer state: they can arrive
           // before this command response, including for an immediate failure.
-          await startFileTransfer(peerId, file.path, manifest && { ...manifest, index });
+          await startFileTransfer(peerId, file.path, manifest && { ...manifest, index }, file.folder);
           startedPaths.add(file.path);
         } catch (error) {
           lastError = errorMessage(error);
