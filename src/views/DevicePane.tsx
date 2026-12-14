@@ -13,7 +13,7 @@ import type { NeloaState } from "../lib/useNeloa";
 import type { FileTransferProgress, PeerDevice, TransferRecord } from "../types";
 import { Icon } from "../ui/icons";
 import { Badge, Button, DeviceAvatar, IconButton, cx } from "../ui/kit";
-import { TRANSPORT_LABELS, TransportSelect } from "../ui/transport";
+import { LanSpeedButton, TRANSPORT_LABELS, TransportSelect } from "../ui/transport";
 
 const detailSelectId = (peerId: string) => `transport-detail-${peerId}`;
 
@@ -224,6 +224,7 @@ function PeerDetail({
           </p>
         </div>
         <div className="detail-actions">
+          {trusted && compatible && <LanSpeedButton app={app} peer={peer} />}
           {trusted && compatible && (
             <TransportSelect
               app={app}

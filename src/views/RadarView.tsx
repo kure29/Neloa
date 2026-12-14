@@ -4,7 +4,7 @@ import { formatBytes, peerIsCompatible, platformLabel } from "../lib/format";
 import type { NeloaState } from "../lib/useNeloa";
 import { Badge, Button, DeviceAvatar, IconButton, PageHeader, cx } from "../ui/kit";
 import { Icon } from "../ui/icons";
-import { TransportSelect } from "../ui/transport";
+import { LanSpeedButton, TransportSelect } from "../ui/transport";
 
 function transportSelectId(peerId: string) {
   return `transport-${peerId}`;
@@ -126,6 +126,7 @@ export function RadarView({ app }: { app: NeloaState }) {
                       <Badge tone="warn">需更新</Badge>
                     ) : (
                       <>
+                        {trusted && active && <LanSpeedButton app={app} peer={peer} />}
                         <TransportSelect
                           app={app}
                           peer={peer}

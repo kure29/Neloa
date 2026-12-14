@@ -1,3 +1,5 @@
+mod speed;
+
 use std::{
     collections::HashMap,
     future::Future,
@@ -349,6 +351,10 @@ enum NetworkCommand {
         accepted: bool,
         response: oneshot::Sender<Result<(), String>>,
     },
+    MeasureLan {
+        peer: PeerDevice,
+        response: oneshot::Sender<Result<u64, String>>,
+    },
     SendTestMessage {
         peer: PeerDevice,
         text: String,
@@ -537,6 +543,14 @@ impl NetworkHandle {
             })
             .map_err(|_| "加密网络服务未运行".to_string())?;
         result.await.map_err(|_| "无法提交配对确认".to_string())?
+    }
+
+    pub(crate) async fn measure_lan(&self, peer: PeerDevice) -> Result<u64, String> {
+        let (response, result) = oneshot::channel();
+        self.sender
+            .send(NetworkCommand::MeasureLan { peer, response })
+            .map_err(|_| "加密网络服务未运行".to_string())?;
+        result.await.map_err(|_| "测速连接意外中断".to_string())?
     }
 
     pub(crate) async fn send_test_message(
@@ -821,6 +835,18 @@ async fn run_network(runtime: NetworkRuntime) -> Result<(), String> {
                             .and_then(|sender| sender.send(accepted).map_err(|_| "配对会话已关闭".to_string()));
                         let _ = response.send(result);
                     }
+                    NetworkCommand::MeasureLan { peer, response } => {
+                        let connector = connector.clone();
+                        let context = TrustedSendContext {
+                            app: app.clone(),
+                            local: local.clone(),
+                            identity: identity.clone(),
+                            trust: trust.clone(),
+                        };
+                        tokio::spawn(async move {
+                            let _ = response.send(speed::send(connector, context, peer).await);
+                        });
+                    }
                     NetworkCommand::SendTestMessage { peer, text, response } => {
                         let connector = connector.clone();
                         let context = TrustedSendContext {
@@ -1043,6 +1069,7 @@ async fn handle_incoming(
             )
             .await
         }
+        speed::PURPOSE => speed::receive(&context.file.trust, session).await,
         "trusted-test" => {
             incoming_test_message(context.file.app, context.file.trust, session).await
         }
@@ -2309,6 +2336,8 @@ enum WireMessage {
     PairDecision {
         accepted: bool,
     },
+    SpeedReady,
+    SpeedDone,
     TestMessage {
         id: String,
         text: String,
@@ -2522,6 +2551,7 @@ fn ensure_protocol_compatible(peer: &HandshakeMetadata) -> Result<(), String> {
 fn ensure_peer_capability(peer: &HandshakeMetadata, purpose: &str) -> Result<(), String> {
     let required = match purpose {
         "pair" => Some("pairing"),
+        speed::PURPOSE => Some(speed::PURPOSE),
         "trusted-test" => Some("test-message"),
         "file" => Some("file-transfer"),
         "clipboard" => Some("clipboard-text"),
