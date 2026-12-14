@@ -26,10 +26,10 @@ use parking_lot::RwLock;
 use percent_encoding::percent_decode_str;
 use tauri::{Emitter, Manager, WebviewWindow};
 use tauri_plugin_fs::FilePath;
-#[cfg(target_os = "android")]
-use tauri_plugin_fs::{FsExt, OpenOptions};
 use uuid::Uuid;
 
+#[cfg(any(target_os = "android", test))]
+mod android_source;
 mod bluetooth;
 mod clipboard;
 mod device_settings;
@@ -134,11 +134,26 @@ struct AppState {
     device_settings: DeviceSettingsStore,
 }
 
+enum TransferSource {
+    Path(PathBuf),
+    #[cfg(any(target_os = "android", test))]
+    Opened(fs::File),
+}
+
+impl TransferSource {
+    fn local_path(&self) -> Option<PathBuf> {
+        match self {
+            Self::Path(path) => Some(path.clone()),
+            #[cfg(any(target_os = "android", test))]
+            Self::Opened(_) => None,
+        }
+    }
+}
+
 struct PreparedTransferSource {
-    path: PathBuf,
+    source: TransferSource,
     name: String,
     size: u64,
-    cleanup_source: bool,
 }
 
 fn unix_millis() -> u128 {
@@ -1132,15 +1147,14 @@ async fn start_file_transfer(
     .await
     .map_err(|error| format!("准备待发送文件失败：{error}"))??;
 
-    let result = network.start_file_transfer(
-        peer,
-        prepared.path.clone(),
-        prepared.name,
-        prepared.size,
-        prepared.cleanup_source,
-    );
-    if result.is_err() && prepared.cleanup_source {
-        let _ = fs::remove_file(prepared.path);
+    #[cfg(target_os = "ios")]
+    let sandbox_copy = prepared.source.local_path();
+    let result = network.start_file_transfer(peer, prepared);
+    #[cfg(target_os = "ios")]
+    if result.is_err() {
+        if let Some(path) = sandbox_copy {
+            let _ = fs::remove_file(path);
+        }
     }
     result
 }
@@ -1239,19 +1253,11 @@ fn inspect_selected_file(app: &tauri::AppHandle, path: &str) -> Result<SelectedF
 
     #[cfg(target_os = "android")]
     if matches!(&file_path, FilePath::Url(url) if url.scheme() == "content") {
-        let mut options = OpenOptions::new();
-        options.read(true);
-        let file = app
-            .fs()
-            .open(file_path, options)
-            .map_err(|error| format!("无法读取 Android 选中的文件：{error}"))?;
-        let metadata = file
-            .metadata()
-            .map_err(|error| format!("无法读取 Android 文件信息：{error}"))?;
+        let asset = android_source::open(app, path)?;
         return Ok(SelectedFile {
             path: path.to_string(),
             name,
-            size: metadata.len(),
+            size: asset.size(),
         });
     }
 
@@ -1270,47 +1276,6 @@ fn inspect_selected_file(app: &tauri::AppHandle, path: &str) -> Result<SelectedF
     })
 }
 
-#[cfg(target_os = "android")]
-fn stage_android_content_uri(
-    app: &tauri::AppHandle,
-    file_path: FilePath,
-    name: String,
-) -> Result<PreparedTransferSource, String> {
-    let mut options = OpenOptions::new();
-    options.read(true);
-    let mut source = app
-        .fs()
-        .open(file_path, options)
-        .map_err(|error| format!("无法打开 Android 选中的文件：{error}"))?;
-    let outbox = app
-        .path()
-        .app_cache_dir()
-        .map_err(|error| format!("无法定位应用缓存目录：{error}"))?
-        .join("outbox");
-    fs::create_dir_all(&outbox).map_err(|error| format!("无法创建发送缓存：{error}"))?;
-    let staged_path = outbox.join(format!("{}-{name}", Uuid::new_v4()));
-    let mut staged = fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(&staged_path)
-        .map_err(|error| format!("无法创建发送缓存文件：{error}"))?;
-    let copy_result =
-        std::io::copy(&mut source, &mut staged).and_then(|size| staged.sync_all().map(|_| size));
-    let size = match copy_result {
-        Ok(size) => size,
-        Err(error) => {
-            let _ = fs::remove_file(&staged_path);
-            return Err(format!("无法暂存 Android 文件：{error}"));
-        }
-    };
-    Ok(PreparedTransferSource {
-        path: staged_path,
-        name,
-        size,
-        cleanup_source: true,
-    })
-}
-
 fn prepare_transfer_source(
     app: &tauri::AppHandle,
     path: &str,
@@ -1320,7 +1285,19 @@ fn prepare_transfer_source(
 
     #[cfg(target_os = "android")]
     if matches!(&file_path, FilePath::Url(url) if url.scheme() == "content") {
-        return stage_android_content_uri(app, file_path, name);
+        let asset = android_source::open(app, path)?;
+        let cache = app
+            .path()
+            .app_cache_dir()
+            .map_err(|error| format!("无法定位应用缓存目录：{error}"))?;
+        let (file, size) = asset
+            .prepare(&cache)
+            .map_err(|error| format!("无法准备 Android 文件：{error}"))?;
+        return Ok(PreparedTransferSource {
+            source: TransferSource::Opened(file),
+            name,
+            size,
+        });
     }
 
     #[cfg(not(target_os = "android"))]
@@ -1332,16 +1309,17 @@ fn prepare_transfer_source(
         return Err("只能发送单个普通文件".to_string());
     }
     Ok(PreparedTransferSource {
-        path: source,
+        source: TransferSource::Path(source),
         name,
         size: metadata.len(),
-        cleanup_source: cfg!(target_os = "ios"),
     })
 }
 
 #[tauri::command]
-fn inspect_file(app: tauri::AppHandle, path: String) -> Result<SelectedFile, String> {
-    inspect_selected_file(&app, &path)
+async fn inspect_file(app: tauri::AppHandle, path: String) -> Result<SelectedFile, String> {
+    tauri::async_runtime::spawn_blocking(move || inspect_selected_file(&app, &path))
+        .await
+        .map_err(|error| format!("检查文件信息失败：{error}"))?
 }
 
 /// Set once a tray icon is actually live. The Windows and Linux close button
@@ -1453,7 +1431,10 @@ fn window_action(_window: WebviewWindow, _action: &str) -> Result<(), String> {
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    tauri::Builder::default()
+    let builder = tauri::Builder::default();
+    #[cfg(target_os = "android")]
+    let builder = builder.plugin(android_source::init());
+    builder
         .plugin(tauri_plugin_clipboard_manager::init())
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_fs::init())
