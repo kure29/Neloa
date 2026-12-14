@@ -14,6 +14,7 @@ pub(crate) const CAPABILITIES: &[&str] = &[
     "file-transfer",
     "streaming-file-hash",
     "file-batch-v1",
+    "resume-prefix-v1",
     "clipboard-text",
 ];
 
@@ -219,6 +220,7 @@ pub(crate) struct FileBatch {
 pub(crate) struct FileOfferEvent {
     pub destination: String,
     pub available_bytes: Option<u64>,
+    pub resumable: bool,
     pub batch: Option<FileBatch>,
     pub transfer_id: String,
     pub peer_id: String,
