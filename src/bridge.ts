@@ -631,6 +631,7 @@ export async function onFileOffer(callback: (offer: FileOffer) => void): Promise
   if (isDesktopRuntime || query.get("demo") !== "incoming") return unlisten;
 
   const timer = window.setTimeout(() => callback({
+    destination: "Downloads/Neloa",
     transferId: crypto.randomUUID(),
     peerId: previewPlatform() === "windows" ? "preview-mac" : "preview-windows",
     peerName: previewPlatform() === "windows" ? "MacBook Pro M3" : "Surface Laptop",
@@ -724,4 +725,9 @@ export async function revealFileInFolder(path: string): Promise<void> {
 export async function startWindowDragging(): Promise<void> {
   if (!isDesktopRuntime) return;
   await getCurrentWindow().startDragging();
+}
+
+export async function receiveDirectory(action: "get" | "choose" | "reset"): Promise<{path: string; custom: boolean}> {
+  if (!isDesktopRuntime) return {path: "Downloads/Neloa", custom: false};
+  return invoke("receive_directory", { action });
 }

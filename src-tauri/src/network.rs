@@ -26,7 +26,7 @@ use rustls::{
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use snow::{params::NoiseParams, Builder, TransportState};
-use tauri::{AppHandle, Emitter, Manager};
+use tauri::{AppHandle, Emitter};
 use tokio::{
     fs::{File, OpenOptions},
     io::{
@@ -1785,9 +1785,12 @@ async fn handle_incoming_file_transfer(
 
     let mut can_send_failure = false;
     let result: Result<(PathBuf, String, String), TransferFailure> = async {
+        let destination = crate::receive_directory::current(&context.app)
+            .map_err(TransferFailure::failed)?;
         let (confirmation, decision) = oneshot::channel();
         context.pending_offers.lock().insert(transfer_id.clone(), confirmation);
         context.app.emit("file-offer", FileOfferEvent {
+            destination: destination.path.to_string_lossy().into_owned(),
             batch,
             transfer_id: transfer_id.clone(),
             peer_id: info.peer_id.clone(),
@@ -1803,6 +1806,14 @@ async fn handle_incoming_file_transfer(
             result = timeout(FILE_OFFER_TIMEOUT, decision) => matches!(result, Ok(Ok(true))),
         };
         context.pending_offers.lock().remove(&transfer_id);
+        if accepted {
+            if let Err(message) = destination.prepare().await {
+                let _ = write_encrypted(&mut session.send, &mut session.transport,
+                    &WireMessage::Error { message: "接收目录不可用".into() }).await;
+                let _ = finish_stream(&mut session.send);
+                return Err(TransferFailure::failed(message));
+            }
+        }
         let response = write_encrypted(
             &mut session.send,
             &mut session.transport,
@@ -1821,6 +1832,7 @@ async fn handle_incoming_file_transfer(
         emit_transfer_progress(&context.app, &info, "transferring", 0, Instant::now());
         let (path, verified_sha256) = receive_file_payload(
             &context.app,
+            &destination.path,
             &info,
             offered_sha256.as_deref(),
             &cancel,
@@ -1999,26 +2011,12 @@ fn start_file_write_behind(file: File) -> WriteBehindFile {
 
 async fn receive_file_payload(
     app: &AppHandle,
+    download_dir: &Path,
     info: &TransferInfo,
     offered_sha256: Option<&str>,
     cancel: &TransferCancellation,
     session: &mut NoiseSession,
 ) -> Result<(PathBuf, String), TransferFailure> {
-    #[cfg(target_os = "ios")]
-    let download_dir = app
-        .path()
-        .document_dir()
-        .map_err(|error| TransferFailure::failed(format!("无法定位应用文稿目录：{error}")))?
-        .join("Neloa");
-    #[cfg(not(target_os = "ios"))]
-    let download_dir = app
-        .path()
-        .download_dir()
-        .map_err(|error| TransferFailure::failed(format!("无法定位系统下载目录：{error}")))?
-        .join("Neloa");
-    tokio::fs::create_dir_all(&download_dir)
-        .await
-        .map_err(|error| TransferFailure::failed(format!("无法创建接收目录：{error}")))?;
     let temporary_path = download_dir.join(format!(".neloa-{}.part", info.id));
     let file = OpenOptions::new()
         .create_new(true)
@@ -2096,9 +2094,8 @@ async fn receive_file_payload(
                         return Err(TransferFailure::failed("SHA-256 校验失败，文件已丢弃"));
                     }
                     emit_transfer_progress(app, info, "verifying", transferred, started);
-                    let path =
-                        publish_without_overwrite(&temporary_path, &download_dir, &info.name)
-                            .await?;
+                    let path = publish_without_overwrite(&temporary_path, download_dir, &info.name)
+                        .await?;
                     return Ok((path, actual_sha256));
                 }
                 BorrowedSecureRecord::Control(WireMessage::FileCancel { message }) => {

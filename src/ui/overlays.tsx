@@ -64,7 +64,7 @@ export function FileOfferSheet({ app }: { app: NeloaState }) {
         </span>
         <div>
           <h2 id="offer-title">{offer.peerName} 想发送{offer.batch ? ` ${files.length} 个文件` : "文件"}</h2>
-          <p>接受后保存到下载目录的 Neloa 文件夹；校验通过前不会出现最终文件。</p>
+          <p>接受后保存到 <span className="receive-path">{offer.destination}</span>。文件将在校验通过后出现。</p>
           {other > 0 && (
             <p className="offer-queue-status" role="status">
               另有 {other} 个文件请求等待处理

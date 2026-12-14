@@ -1,5 +1,6 @@
 import { useEffect, useState, type FormEvent, type ReactNode } from "react";
 
+import { receiveDirectory } from "../bridge";
 import { errorMessage, formatBytes, formatTime, platformLabel } from "../lib/format";
 import type { NeloaState } from "../lib/useNeloa";
 import type { DiagnosticState, TrustedDevice } from "../types";
@@ -58,6 +59,42 @@ function Row({
       </div>
       {children}
     </div>
+  );
+}
+
+function ReceiveDirectorySettings() {
+  const [directory, setDirectory] = useState<{ path: string; custom: boolean }>();
+  const [problem, setProblem] = useState("");
+  const [busy, setBusy] = useState(false);
+  useEffect(() => {
+    let active = true;
+    void receiveDirectory("get").then(value => {
+      if (active) setDirectory(value);
+    }).catch(error => { if (active) setProblem(errorMessage(error)); });
+    return () => { active = false; };
+  }, []);
+  async function update(action: "choose" | "reset") {
+    setBusy(true);
+    try {
+      setDirectory(await receiveDirectory(action));
+      setProblem("");
+    } catch (error) {
+      setProblem(errorMessage(error));
+    } finally {
+      setBusy(false);
+    }
+  }
+  return (
+    <>
+      <SectionTitle title="接收文件" />
+      <Card>
+        <Row title="保存位置" description={<span className="receive-path">{directory?.path}</span>}>
+          <Button size="sm" disabled={busy} onClick={() => void update("choose")}>选择目录</Button>
+          {(directory?.custom || problem) && <Button size="sm" disabled={busy} onClick={() => void update("reset")}>恢复默认</Button>}
+        </Row>
+        {problem && <p role="alert" className="setting-field-error">{problem}</p>}
+      </Card>
+    </>
   );
 }
 
@@ -259,6 +296,7 @@ export function SettingsView({ app }: { app: NeloaState }) {
         </form>
       </Card>
 
+      {app.platform !== "android" && app.platform !== "ios" && <ReceiveDirectorySettings />}
       <SectionTitle
         title="剪贴板同步"
         meta={clipboard.enabled ? "已开启" : "已关闭"}

@@ -217,6 +217,7 @@ pub(crate) struct FileBatch {
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct FileOfferEvent {
+    pub destination: String,
     pub batch: Option<FileBatch>,
     pub transfer_id: String,
     pub peer_id: String,
