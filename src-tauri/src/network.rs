@@ -28,6 +28,7 @@ use sha2::{Digest, Sha256};
 use snow::{params::NoiseParams, Builder, TransportState};
 use tauri::{AppHandle, Emitter, Manager};
 
+pub(crate) mod pause;
 mod resume;
 use tokio::{
     fs::File,
@@ -660,6 +661,7 @@ async fn run_network(runtime: NetworkRuntime) -> Result<(), String> {
     }
     tokio::spawn(relay_worker.run(app.clone(), Arc::clone(&peers)));
     app.manage(resume::Cache::default());
+    app.manage(pause::Controls::default());
     let send_slots = Arc::new(Semaphore::new(MAX_OUTGOING_FILES));
     status.write().active = true;
     let pending: PendingConfirmations = Arc::new(Mutex::new(HashMap::new()));
@@ -1633,7 +1635,13 @@ async fn outgoing_file_transfer(
     let mut file = start_file_read_ahead(source, info.size - base, cancel.clone());
     let mut chunk_buffers = ChunkWriteBuffers::new();
     let mut transferred = base;
-    let started = Instant::now();
+    let mut pause = session
+        .peer
+        .capabilities
+        .iter()
+        .any(|v| v == pause::CAPABILITY)
+        .then(|| context.app.state::<pause::Controls>().register(&info.id));
+    let mut started = Instant::now();
     let mut last_progress = Instant::now() - PROGRESS_INTERVAL;
 
     loop {
@@ -1642,6 +1650,20 @@ async fn outgoing_file_transfer(
             break;
         };
         let chunk = chunk.map_err(TransferFailure::failed)?;
+        if let Some(control) = pause.as_mut().filter(|p| p.is_paused()) {
+            let since = Instant::now();
+            emit_progress_since(&context.app, info, "paused", transferred, started, base);
+            control.wait(&mut session).await?;
+            started += since.elapsed();
+            emit_progress_since(
+                &context.app,
+                info,
+                "transferring",
+                transferred,
+                started,
+                base,
+            );
+        }
         let read = chunk.len();
         if transferred.saturating_add(read as u64) > info.size {
             return Err(TransferFailure::failed("文件在发送期间发生变化，请重试"));
@@ -1679,6 +1701,7 @@ async fn outgoing_file_transfer(
     if transferred != info.size {
         return Err(TransferFailure::failed("文件在发送期间发生变化，请重试"));
     }
+    drop(pause);
     let sent_sha256 = hex::encode(send_hash.finalize());
     if let Some(expected_sha256) = offered_sha256.as_deref() {
         if sent_sha256 != expected_sha256 {
@@ -2117,8 +2140,14 @@ async fn receive_file_payload(
 
     let receive_result = async {
         let mut transferred = base;
+        let can_pause = session
+            .peer
+            .capabilities
+            .iter()
+            .any(|v| v == pause::CAPABILITY);
+        let mut paused_since: Option<Instant> = None;
         let mut record_buffers = SecureRecordBuffers::new();
-        let started = Instant::now();
+        let mut started = Instant::now();
         let mut last_progress = Instant::now() - PROGRESS_INTERVAL;
         loop {
             if is_cancelled(cancel) {
@@ -2140,7 +2169,19 @@ async fn receive_file_payload(
                 interrupted = e.status == "failed" && !is_cancelled(cancel);
             })?;
             match record {
+                BorrowedSecureRecord::Control(WireMessage::FilePaused)
+                    if can_pause && transferred < info.size =>
+                {
+                    if paused_since.is_none() {
+                        paused_since = Some(Instant::now());
+                        emit_progress_since(app, info, "paused", transferred, started, base);
+                    }
+                }
                 BorrowedSecureRecord::FileChunk { offset, bytes } => {
+                    if let Some(since) = paused_since.take() {
+                        started += since.elapsed();
+                        last_progress = Instant::now() - PROGRESS_INTERVAL;
+                    }
                     if offset != transferred {
                         return Err(TransferFailure::failed("文件分块顺序或偏移无效"));
                     }
@@ -2439,7 +2480,7 @@ fn emit_progress_since(
     base: u64,
 ) {
     let elapsed = started.elapsed().as_secs_f64();
-    let bytes_per_second = if elapsed > 0.0 {
+    let bytes_per_second = if stage != "paused" && elapsed > 0.0 {
         (transferred.saturating_sub(base) as f64 / elapsed) as u64
     } else {
         0
@@ -2453,6 +2494,10 @@ fn emit_progress_since(
             name: info.name.clone(),
             direction: info.direction.clone(),
             stage: stage.to_string(),
+            can_pause: info.direction == "sent"
+                && transferred < info.size
+                && matches!(stage, "transferring" | "paused")
+                && app.state::<pause::Controls>().active(&info.id),
             transferred,
             size: info.size,
             bytes_per_second,
@@ -2542,6 +2587,7 @@ enum WireMessage {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         sha256: Option<String>,
     },
+    FilePaused,
     FilePrefix {
         offset: u64,
         sha256: String,

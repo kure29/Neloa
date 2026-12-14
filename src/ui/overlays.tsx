@@ -152,6 +152,13 @@ export function TransferTray({ app }: { app: NeloaState }) {
                   {stage} · {transfer.peerName}
                 </span>
               </div>
+              {transfer.canPause && (
+                <IconButton
+                  icon={transfer.stage === "paused" ? "play" : "pause"}
+                  label={`${transfer.stage === "paused" ? "继续" : "暂停"}传输 ${transfer.name}`}
+                  onClick={() => void app.pauseTransfer(transfer.transferId, transfer.stage !== "paused")}
+                />
+              )}
               <IconButton
                 icon="close"
                 label={`取消传输 ${transfer.name}`}

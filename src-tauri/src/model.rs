@@ -15,6 +15,7 @@ pub(crate) const CAPABILITIES: &[&str] = &[
     "streaming-file-hash",
     "file-batch-v1",
     "resume-prefix-v1",
+    "file-pause-v1",
     "clipboard-text",
 ];
 
@@ -239,6 +240,7 @@ pub(crate) struct FileTransferProgress {
     pub name: String,
     pub direction: String,
     pub stage: String,
+    pub can_pause: bool,
     pub transferred: u64,
     pub size: u64,
     pub bytes_per_second: u64,

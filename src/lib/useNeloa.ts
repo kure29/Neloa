@@ -3,6 +3,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   beginPairing,
   cancelFileTransfer,
+  setFilePaused,
   chooseFiles,
   decideFileOffer,
   decidePairing,
@@ -681,6 +682,14 @@ export function useNeloa() {
     }
   }, [fileOffers, showToast, decideBatchItem]);
 
+  const pauseTransfer = useCallback(async (transferId: string, paused: boolean) => {
+    try {
+      if (!await setFilePaused(transferId, paused)) showToast("该传输已结束", "neutral");
+    } catch (error) {
+      showToast(errorMessage(error), "danger");
+    }
+  }, [showToast]);
+
   const cancelTransfer = useCallback(async (transferId: string) => {
     try {
       const cancelled = await cancelFileTransfer(transferId);
@@ -858,6 +867,7 @@ export function useNeloa() {
       (a, b) => Number(a.stage === "queued") - Number(b.stage === "queued"),
     ),
     cancelTransfer,
+    pauseTransfer,
     history,
     retryTransfer,
     revealHistoryItem,

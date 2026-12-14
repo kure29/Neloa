@@ -585,6 +585,11 @@ export async function decideFileOffer(transferId: string, accepted: boolean): Pr
   await invoke("decide_file_offer", { transferId, accepted });
 }
 
+export async function setFilePaused(transferId: string, paused: boolean): Promise<boolean> {
+  if (!isDesktopRuntime) return false;
+  return invoke<boolean>("set_file_paused", { transferId, paused });
+}
+
 export async function cancelFileTransfer(transferId: string): Promise<boolean> {
   if (!isDesktopRuntime) {
     const timers = previewTransferTimers.get(transferId);
