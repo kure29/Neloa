@@ -8,6 +8,7 @@ pub(crate) const CAPABILITY_PEER_TO_PEER_WIFI: &str = "transport-peer-to-peer-wi
 pub(crate) const CAPABILITY_BLUETOOTH: &str = "transport-bluetooth";
 pub(crate) const CAPABILITIES: &[&str] = &[
     "discovery",
+    "quic-multi-v1",
     "pairing",
     "noise-xx",
     "test-message",
