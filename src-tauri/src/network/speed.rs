@@ -174,3 +174,88 @@ mod tests {
         assert!(consume(&mut rx).await.is_err());
     }
 }
+
+#[cfg(test)]
+mod benchmark {
+    use super::*;
+
+    fn device(id: &str) -> LocalDevice {
+        LocalDevice {
+            id: id.into(),
+            name: id.into(),
+            platform: std::env::consts::OS.into(),
+            version: "benchmark".into(),
+        }
+    }
+
+    async fn sample(client: &quinn::Connection, server: &quinn::Connection) -> u64 {
+        let a = NoiseIdentity::generate_for_test();
+        let b = NoiseIdentity::generate_for_test();
+        let receive = async {
+            let (tx, rx) = server.accept_bi().await.unwrap();
+            let mut session = responder_handshake(
+                SessionSend::Quic(tx),
+                SessionReceive::Quic(rx),
+                &b,
+                &device("receiver"),
+            )
+            .await
+            .unwrap();
+            assert_eq!(session.remote_static, a.public());
+            consume(&mut session).await.unwrap();
+        };
+        let send = async {
+            let (tx, rx) = client.open_bi().await.unwrap();
+            let mut session = initiator_handshake(
+                SessionSend::Quic(tx),
+                SessionReceive::Quic(rx),
+                &a,
+                &device("sender"),
+                PURPOSE,
+            )
+            .await
+            .unwrap();
+            assert_eq!(session.remote_static, b.public());
+            transmit(&mut session).await.unwrap()
+        };
+        let ((), rate) = tokio::join!(receive, send);
+        assert!(rate > 0);
+        rate
+    }
+
+    // Debug builds exercise a single sample in CI without rate thresholds.
+    // Release builds discard warmup and report seven independent Noise streams.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn lan_throughput_loopback() {
+        let server = make_endpoint(0).unwrap();
+        let mut client = make_endpoint(0).unwrap();
+        client.set_default_client_config(insecure_quic_client_config().unwrap());
+        let address = SocketAddr::from((Ipv4Addr::LOCALHOST, server.local_addr().unwrap().port()));
+        let connect = client.connect(address, "neloa.local").unwrap();
+        let accept = async { server.accept().await.unwrap().await.unwrap() };
+        let (client, server) = timeout(CONNECT_TIMEOUT, async { tokio::join!(connect, accept) })
+            .await
+            .unwrap();
+        let client = client.unwrap();
+        let run = || timeout(Duration::from_secs(60), sample(&client, &server));
+        run().await.expect("loopback probe timed out");
+        if cfg!(debug_assertions) {
+            return;
+        }
+
+        let mut rates = [0; 7];
+        for rate in &mut rates {
+            *rate = run().await.expect("loopback probe timed out");
+        }
+        rates.sort_unstable();
+        let mib = |rate: u64| rate as f64 / (1024.0 * 1024.0);
+        println!(
+            "QUIC + Noise loopback, {} bytes x {}: min {:.2}, median {:.2}, max {:.2} MiB/s",
+            SIZE,
+            rates.len(),
+            mib(rates[0]),
+            mib(rates[rates.len() / 2]),
+            mib(rates[rates.len() - 1])
+        );
+    }
+}
