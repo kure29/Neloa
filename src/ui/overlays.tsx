@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 
-import { formatBytes, transferPercent, transferStageLabel } from "../lib/format";
+import { formatBytes, transferEta, transferPercent, transferStageLabel } from "../lib/format";
 import type { NeloaState, ToastTone } from "../lib/useNeloa";
 import { Icon, deviceIcon } from "./icons";
 import { Button, IconButton, Sheet, cx, useShell } from "./kit";
@@ -118,6 +118,7 @@ export function TransferTray({ app }: { app: NeloaState }) {
       {transfers.map((transfer) => {
         const percent = transferPercent(transfer);
         const stage = transferStageLabel(transfer);
+        const eta = transferEta(transfer);
 
         return (
           <article className="transfer" key={transfer.transferId}>
@@ -128,7 +129,7 @@ export function TransferTray({ app }: { app: NeloaState }) {
               <div className="row-body">
                 <strong className="truncate">{transfer.name}</strong>
                 <span className="truncate">
-                  {stage} · {transfer.peerName}
+                  {stage}{eta && ` · ${eta}`} · {transfer.peerName}
                 </span>
               </div>
               <IconButton

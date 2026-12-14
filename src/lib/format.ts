@@ -102,3 +102,16 @@ export const TRANSFER_STATUS_LABELS = {
   cancelled: "已取消",
   rejected: "被拒绝",
 } as const;
+
+/** Estimate only the payload phase. Verification and consent have no byte rate. */
+export function transferEta({ stage, transferred, size, bytesPerSecond }: FileTransferProgress): string {
+  if (stage !== "transferring" || transferred <= 0 || transferred >= size
+    || !Number.isFinite(bytesPerSecond) || bytesPerSecond <= 0) return "";
+  const seconds = Math.ceil((size - transferred) / bytesPerSecond);
+  if (!Number.isFinite(seconds) || seconds <= 0) return "";
+  if (seconds < 60) return `约剩 ${seconds} 秒`;
+  const minutes = Math.ceil(seconds / 60);
+  if (minutes < 60) return `约剩 ${minutes} 分钟`;
+  const rest = minutes % 60;
+  return `约剩 ${Math.floor(minutes / 60)} 小时${rest ? ` ${rest} 分钟` : ""}`;
+}

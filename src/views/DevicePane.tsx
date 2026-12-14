@@ -5,6 +5,7 @@ import {
   formatBytes,
   peerIsCompatible,
   platformLabel,
+  transferEta,
   transferPercent,
   transferStageLabel,
 } from "../lib/format";
@@ -399,6 +400,7 @@ function TransferList({ app, transfers }: { app: NeloaState; transfers: FileTran
       {transfers.map((transfer) => {
         const percent = transferPercent(transfer);
         const stage = transferStageLabel(transfer);
+        const eta = transferEta(transfer);
         return (
           <li key={transfer.transferId}>
             <div className="detail-transfer-head">
@@ -408,7 +410,7 @@ function TransferList({ app, transfers }: { app: NeloaState; transfers: FileTran
               <div className="row-body">
                 <strong className="truncate">{transfer.name}</strong>
                 <span className="truncate">
-                  {stage} · {percent}% · {formatBytes(transfer.transferred)} / {formatBytes(transfer.size)}
+                  {stage} · {percent}%{eta && ` · ${eta}`} · {formatBytes(transfer.transferred)} / {formatBytes(transfer.size)}
                   {transfer.bytesPerSecond > 0 && ` · ${formatBytes(transfer.bytesPerSecond)}/s`}
                 </span>
               </div>
