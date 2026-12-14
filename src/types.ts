@@ -70,7 +70,14 @@ export interface TransferRecord {
 export type FileTransferStatus = "completed" | "failed" | "cancelled" | "rejected";
 export type FileTransferStage = "queued" | "connecting" | "hashing" | "waiting" | "transferring" | "verifying";
 
+export interface FileBatch {
+  id: string;
+  index: number;
+  files: Pick<SelectedFile, "name" | "size">[];
+}
+
 export interface FileOffer {
+  batch?: FileBatch | null;
   transferId: string;
   peerId: string;
   peerName: string;

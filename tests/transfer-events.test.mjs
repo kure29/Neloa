@@ -157,3 +157,23 @@ test('queued sends remain cancellable and active transfers stay above the queue'
   assert.equal(app.render().transfers.find(item => item.transferId === 'B').stage, 'waiting');
   assert.equal(app.render().transfers.length, 2);
 });
+
+for (const accepted of [true, false]) {
+  test(`batch decision ${accepted} covers queued members once and leaves unrelated offers alone`, async () => {
+    const app = mountApp();
+    const decisions = [];
+    app.bridge.decideFileOffer = async (id, value) => { decisions.push([id, value]); };
+    const files = ['A','B','C'].map(id => ({name: id + '.txt', size: 1}));
+    const send = (id, index, key = 'bound-manifest') => app.emit('onFileOffer', {
+      ...offer(id), batch: {id: key, files, index},
+    });
+    send('B', 1);
+    send('A', 0);
+    send('X', 0, 'another-sender');
+    await app.render().submitFileOffer(accepted);
+    send('C', 2);
+    send('duplicate', 2);
+    assert.deepEqual(decisions, [['B', accepted], ['A', accepted], ['C', accepted]]);
+    assert.deepEqual(Array.from(app.render().fileOffers, item => item.transferId), ['X','duplicate']);
+  });
+}

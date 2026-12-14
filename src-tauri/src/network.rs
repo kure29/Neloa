@@ -43,7 +43,7 @@ use crate::{
     clipboard::{validate_clipboard_text, ClipboardService},
     identity::{fingerprint, NoiseIdentity},
     model::{
-        local_capabilities, ClipboardSyncEvent, FileOfferEvent, FileTransferProgress,
+        local_capabilities, ClipboardSyncEvent, FileBatch, FileOfferEvent, FileTransferProgress,
         FileTransferResult, LocalDevice, NetworkStatus, PairingPeer, PairingRequest, PairingResult,
         PeerDevice, TestMessageEvent, TransportPreference, TrustedDevice, MIN_PROTOCOL_VERSION,
         PROTOCOL_VERSION,
@@ -290,6 +290,7 @@ struct IncomingContext {
 }
 
 struct TransferInfo {
+    batch: Option<FileBatch>,
     id: String,
     peer_id: String,
     peer_name: String,
@@ -847,6 +848,7 @@ async fn run_network(runtime: NetworkRuntime) -> Result<(), String> {
                             id: transfer_id.clone(),
                             peer_id: peer.id.clone(),
                             peer_name: peer.name.clone(),
+                            batch: prepared.batch,
                             name: prepared.name,
                             size: prepared.size,
                             direction: "sent".into(),
@@ -1554,6 +1556,18 @@ async fn outgoing_file_transfer(
         &mut session.send,
         &mut session.transport,
         &WireMessage::FileOffer {
+            batch: info
+                .batch
+                .as_ref()
+                .filter(|batch| {
+                    session
+                        .peer
+                        .capabilities
+                        .iter()
+                        .any(|c| c == "file-batch-v1")
+                        && batch.matches(&info.name, info.size)
+                })
+                .cloned(),
             transfer_id: info.id.clone(),
             name: info.name.clone(),
             size: info.size,
@@ -1679,6 +1693,38 @@ async fn outgoing_file_transfer(
     Ok(sent_sha256)
 }
 
+impl FileBatch {
+    fn matches(&self, name: &str, size: u64) -> bool {
+        (2..=20).contains(&self.files.len())
+            && Uuid::parse_str(&self.id).is_ok()
+            && self.files.iter().all(|item| {
+                item.size < (1_u64 << 53)
+                    && validate_file_name(&item.name).is_ok_and(|valid| valid == item.name)
+            })
+            && self
+                .files
+                .get(self.index)
+                .is_some_and(|item| item.name == name && item.size == size)
+    }
+
+    fn bind_to_offer(
+        &mut self,
+        key: &[u8; 32],
+        peer: &str,
+        name: &str,
+        size: u64,
+    ) -> Result<(), String> {
+        if !self.matches(name, size) {
+            return Err("批次清单与文件请求不一致".into());
+        }
+        // Only the authenticated peer and this exact manifest can share consent.
+        let binding =
+            serde_json::to_vec(&(key, peer, &self.id, &self.files)).map_err(|e| e.to_string())?;
+        self.id = hex::encode(Sha256::digest(binding));
+        Ok(())
+    }
+}
+
 async fn handle_incoming_file_transfer(
     context: FileTransferContext,
     mut session: NoiseSession,
@@ -1693,13 +1739,14 @@ async fn handle_incoming_file_transfer(
     )
     .await
     .map_err(|_| "等待文件信息超时".to_string())??;
-    let (transfer_id, raw_name, size, offered_sha256) = match offer {
+    let (transfer_id, raw_name, size, offered_sha256, mut batch) = match offer {
         WireMessage::FileOffer {
+            batch,
             transfer_id,
             name,
             size,
             sha256,
-        } => (transfer_id, name, size, sha256),
+        } => (transfer_id, name, size, sha256, batch),
         _ => return Err("文件会话没有提供有效的文件信息".to_string()),
     };
     Uuid::parse_str(&transfer_id).map_err(|_| "文件传输标识无效".to_string())?;
@@ -1715,7 +1762,11 @@ async fn handle_incoming_file_transfer(
         return Err("对端省略了文件校验值，但未声明流式校验能力".into());
     }
 
+    if let Some(group) = &mut batch {
+        group.bind_to_offer(&session.remote_static, &session.peer.id, &name, size)?;
+    }
     let info = TransferInfo {
+        batch: None,
         id: transfer_id.clone(),
         peer_id: session.peer.id.clone(),
         peer_name: session.peer.name.clone(),
@@ -1737,6 +1788,7 @@ async fn handle_incoming_file_transfer(
         let (confirmation, decision) = oneshot::channel();
         context.pending_offers.lock().insert(transfer_id.clone(), confirmation);
         context.app.emit("file-offer", FileOfferEvent {
+            batch,
             transfer_id: transfer_id.clone(),
             peer_id: info.peer_id.clone(),
             peer_name: info.peer_name.clone(),
@@ -2378,6 +2430,8 @@ enum WireMessage {
         message: String,
     },
     FileOffer {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        batch: Option<FileBatch>,
         transfer_id: String,
         name: String,
         size: u64,
@@ -3281,8 +3335,39 @@ mod tests {
     }
 
     #[test]
+    fn batch_consent_is_bound_to_identity_and_the_entire_manifest() {
+        let group = FileBatch {
+            id: Uuid::new_v4().to_string(),
+            index: 0,
+            files: ["a", "b"]
+                .into_iter()
+                .map(|name| crate::model::BatchItem {
+                    name: name.into(),
+                    size: 1,
+                })
+                .collect(),
+        };
+        let bind = |mut batch: FileBatch, key: u8, name: &str| {
+            batch.bind_to_offer(&[key; 32], "peer", name, 1).unwrap();
+            batch.id
+        };
+        let first = bind(group.clone(), 1, "a");
+        let mut second = group.clone();
+        second.index = 1;
+        assert_eq!(first, bind(second.clone(), 1, "b"));
+        assert!(!second.matches("a", 1));
+        assert!(!second.matches("b", 2));
+        assert_ne!(first, bind(group, 2, "a"));
+        second.files[0].name = "changed".into();
+        assert_ne!(first, bind(second.clone(), 1, "b"));
+        second.files[0].name = "../unsafe".into();
+        assert!(!second.matches("b", 1));
+    }
+
+    #[test]
     fn file_offer_digest_is_optional_for_streaming_capability() {
         let streaming = WireMessage::FileOffer {
+            batch: None,
             transfer_id: "streaming-transfer".into(),
             name: "archive.zip".into(),
             size: 42,
@@ -3675,6 +3760,7 @@ mod tests {
                     .unwrap()
                 {
                     WireMessage::FileOffer {
+                        batch: _,
                         transfer_id,
                         name,
                         size,
@@ -3790,6 +3876,7 @@ mod tests {
             &mut session.send,
             &mut session.transport,
             &WireMessage::FileOffer {
+                batch: None,
                 transfer_id: transfer_id.clone(),
                 name: "report.txt".into(),
                 size: file_bytes.len() as u64,
