@@ -11,7 +11,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use futures_util::{stream::FuturesUnordered, StreamExt};
+use futures_util::{stream::FuturesUnordered, FutureExt, StreamExt};
 use parking_lot::{Mutex, RwLock};
 use quinn::{
     crypto::rustls::QuicClientConfig, ClientConfig, Endpoint, RecvStream, SendStream,
@@ -30,7 +30,7 @@ use tauri::{AppHandle, Emitter, Manager};
 use tokio::{
     fs::{File, OpenOptions},
     io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader, BufWriter, ReadBuf},
-    sync::{mpsc, oneshot, watch},
+    sync::{mpsc, oneshot, watch, OwnedSemaphorePermit, Semaphore},
     time::timeout,
 };
 use uuid::Uuid;
@@ -64,6 +64,7 @@ const FILE_CHUNK_SIZE: usize = 48 * 1024;
 const CHUNK_HEADER_SIZE: usize = 1 + size_of::<u64>();
 const FILE_IO_BUFFER_SIZE: usize = 1024 * 1024;
 const FILE_PIPELINE_DEPTH: usize = 16;
+const MAX_OUTGOING_FILES: usize = if cfg!(mobile) { 1 } else { 2 };
 const LAN_STREAM_WINDOW: u32 = 8 * 1024 * 1024;
 const LAN_SEND_WINDOW: u64 = 16 * 1024 * 1024;
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
@@ -669,7 +670,8 @@ async fn run_network(runtime: NetworkRuntime) -> Result<(), String> {
             }
         });
     }
-    tokio::spawn(relay_worker.run(app.clone(), peers));
+    tokio::spawn(relay_worker.run(app.clone(), Arc::clone(&peers)));
+    let send_slots = Arc::new(Semaphore::new(MAX_OUTGOING_FILES));
     status.write().active = true;
     let pending: PendingConfirmations = Arc::new(Mutex::new(HashMap::new()));
     let pending_offers: PendingFileOffers = Arc::new(Mutex::new(HashMap::new()));
@@ -859,15 +861,17 @@ async fn run_network(runtime: NetworkRuntime) -> Result<(), String> {
                             path: Some(path),
                             cleanup_source,
                         };
-                        tokio::spawn(async move {
-                            run_outgoing_file_transfer(
-                                file_connector,
-                                context,
-                                peer,
-                                info,
-                                cancel,
-                            ).await;
-                        });
+                        let target = FileSendTarget {
+                            peers: Arc::clone(&peers),
+                            trusted: trust.find(&peer.id),
+                        };
+                        let (queued, slot) = reserve_file_send(Arc::clone(&send_slots));
+                        if queued {
+                            emit_transfer_progress(&app, &info, "queued", 0, Instant::now());
+                        }
+                        tokio::spawn(run_outgoing_file_transfer(
+                            file_connector, context, target, info, cancel, slot,
+                        ));
                     }
                     NetworkCommand::DecideFileOffer { transfer_id, accepted, response } => {
                         let result = pending_offers
@@ -1407,12 +1411,69 @@ async fn incoming_clipboard_update(
     Ok(())
 }
 
+// Poll once in command order so Tokio registers FIFO waiters before spawning.
+// Dropping a pending reservation on cancellation removes it from the queue.
+fn reserve_file_send(
+    slots: Arc<Semaphore>,
+) -> (
+    bool,
+    impl Future<Output = Result<OwnedSemaphorePermit, TransferFailure>>,
+) {
+    let mut reservation = Box::pin(slots.acquire_owned());
+    let immediate = reservation.as_mut().now_or_never();
+    (immediate.is_none(), async move {
+        match immediate {
+            Some(result) => result,
+            None => reservation.await,
+        }
+        .map_err(|_| TransferFailure::failed("文件发送队列已关闭"))
+    })
+}
+
+struct FileSendTarget {
+    peers: Arc<RwLock<HashMap<String, PeerDevice>>>,
+    trusted: Option<TrustedDevice>,
+}
+
+impl FileSendTarget {
+    // Discovery can change during a long queue. Use fresh addresses but never
+    // silently redirect a queued file to a new pairing or transport.
+    fn resolve(
+        self,
+        id: &str,
+        trust: &TrustStore,
+    ) -> Result<(PeerDevice, TrustedDevice), TransferFailure> {
+        let trusted = trust
+            .find(id)
+            .ok_or_else(|| TransferFailure::failed("请先完成设备配对"))?;
+        if !self.trusted.is_some_and(|original| {
+            original.public_key == trusted.public_key
+                && original.transport_preference == trusted.transport_preference
+        }) {
+            return Err(TransferFailure::failed(
+                "设备配对或连接方式已变化，请重新发送",
+            ));
+        }
+        let peer = self
+            .peers
+            .read()
+            .get(id)
+            .cloned()
+            .ok_or_else(|| TransferFailure::failed("目标设备已离线，请重新扫描"))?;
+        if !peer.is_protocol_compatible() {
+            return Err(TransferFailure::failed("目标设备协议版本不兼容"));
+        }
+        Ok((peer, trusted))
+    }
+}
+
 async fn run_outgoing_file_transfer(
     connector: TransportConnector,
     context: FileTransferContext,
-    peer: PeerDevice,
+    target: FileSendTarget,
     info: TransferInfo,
     cancel: TransferCancellation,
+    slot: impl Future<Output = Result<OwnedSemaphorePermit, TransferFailure>>,
 ) {
     let transfer_id = info.id.clone();
     let Some(path) = info.path.clone() else {
@@ -1429,15 +1490,18 @@ async fn run_outgoing_file_transfer(
     };
     // Dropping this future drops the entire session. Never reuse a Noise stream
     // after interrupting a partially written encrypted frame.
-    let outcome = cancel_transfer_operation(
-        &cancel,
-        outgoing_file_transfer(connector, &context, &peer, &path, &info, &cancel),
-    )
+    let outcome = cancel_transfer_operation(&cancel, async {
+        let _permit = slot.await?;
+        ensure_not_cancelled(&cancel)?;
+        let (peer, trusted) = target.resolve(&info.peer_id, &context.trust)?;
+        emit_transfer_progress(&context.app, &info, "connecting", 0, Instant::now());
+        outgoing_file_transfer(connector, &context, &peer, &trusted, &path, &info, &cancel).await
+    })
     .await;
     context.active_transfers.lock().remove(&transfer_id);
     // Once the authenticated receipt arrives, cancellation cannot undo delivery.
     if outcome.is_ok() {
-        if let Err(error) = context.trust.touch(&peer.id, unix_millis()).await {
+        if let Err(error) = context.trust.touch(&info.peer_id, unix_millis()).await {
             let _ = context.app.emit("network-error", error);
         }
     }
@@ -1470,14 +1534,11 @@ async fn outgoing_file_transfer(
     connector: TransportConnector,
     context: &FileTransferContext,
     peer: &PeerDevice,
+    trusted: &TrustedDevice,
     path: &Path,
     info: &TransferInfo,
     cancel: &TransferCancellation,
 ) -> Result<String, TransferFailure> {
-    let trusted = context
-        .trust
-        .find(&peer.id)
-        .ok_or_else(|| TransferFailure::failed("请先完成设备配对"))?;
     let expected_key = decode_public_key(&trusted.public_key).map_err(TransferFailure::failed)?;
     let (send, receive) = if trusted.transport_preference == TransportPreference::Lan {
         let (tx, rx) = connector
@@ -3018,6 +3079,120 @@ fn ensure_trusted_key(expected: &[u8; 32], actual: &[u8; 32]) -> Result<(), Stri
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn outgoing_files_reserve_slots_in_command_order() {
+        let slots = Arc::new(Semaphore::new(2));
+        let reserve = || reserve_file_send(Arc::clone(&slots));
+        let (queued, first) = reserve();
+        assert!(!queued);
+        let first = first.await.unwrap();
+        let (queued, second) = reserve();
+        assert!(!queued);
+        let second = second.await.unwrap();
+        let (queued, third) = reserve();
+        assert!(queued);
+        let (queued, fourth) = reserve();
+        assert!(queued);
+        let mut fourth = Box::pin(fourth);
+
+        // Even if the fourth task runs first, the next slot belongs to the third.
+        drop(first);
+        assert!(fourth.as_mut().now_or_never().is_none());
+        let third = third.now_or_never().unwrap().unwrap();
+        drop(second);
+        let fourth = fourth.now_or_never().unwrap().unwrap();
+        assert_eq!(slots.available_permits(), 0);
+        drop((third, fourth));
+        assert_eq!(slots.available_permits(), 2);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn cancelling_queued_file_skips_it_without_starting_or_waiting_for_a_slot() {
+        let slots = Arc::new(Semaphore::new(1));
+        let active = Arc::clone(&slots).acquire_owned().await.unwrap();
+        let (_, waiting) = reserve_file_send(Arc::clone(&slots));
+        let (_, next) = reserve_file_send(Arc::clone(&slots));
+        let (sender, cancel) = watch::channel(false);
+        let queued = tokio::spawn(async move {
+            cancel_transfer_operation::<()>(&cancel, async {
+                let _permit = waiting.await?;
+                panic!("cancelled file must not start");
+            })
+            .await
+        });
+        tokio::task::yield_now().await;
+        tokio::time::advance(FILE_OFFER_TIMEOUT + Duration::from_secs(1)).await;
+        assert!(!queued.is_finished());
+        sender.send_replace(true);
+        let result = timeout(Duration::from_secs(1), queued)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(result.unwrap_err().status, "cancelled");
+        assert_eq!(slots.available_permits(), 0);
+        drop(active);
+        drop(next.now_or_never().unwrap().unwrap());
+        assert_eq!(slots.available_permits(), 1);
+    }
+
+    #[test]
+    fn queued_files_require_the_original_pairing_and_transport() {
+        let directory = tempfile::tempdir().unwrap();
+        let trust = TrustStore::load(directory.path().join("trusted.json")).unwrap();
+        let mut device = TrustedDevice {
+            id: "peer".into(),
+            name: "Peer".into(),
+            alias: None,
+            platform: "macos".into(),
+            public_key: "original".into(),
+            fingerprint: "fingerprint".into(),
+            transport_preference: TransportPreference::Lan,
+            paired_at_ms: 1,
+            last_verified_ms: 1,
+        };
+        trust.upsert(device.clone()).unwrap();
+        let original = trust.find("peer");
+        let peers = Arc::new(RwLock::new(HashMap::new()));
+        let target = || FileSendTarget {
+            peers: Arc::clone(&peers),
+            trusted: original.clone(),
+        };
+        let queued = target();
+        let peer: PeerDevice = serde_json::from_value(serde_json::json!({
+            "id": "peer", "name": "Peer", "platform": "macos", "version": "test",
+            "protocolVersion": PROTOCOL_VERSION, "minProtocolVersion": MIN_PROTOCOL_VERSION,
+            "addresses": ["192.0.2.10"], "port": 48631, "lastSeenMs": 1
+        }))
+        .unwrap();
+        peers.write().insert(peer.id.clone(), peer);
+        assert_eq!(
+            queued.resolve("peer", &trust).unwrap().0.addresses,
+            ["192.0.2.10"]
+        );
+
+        trust
+            .set_transport_preference("peer", TransportPreference::Relay)
+            .unwrap();
+        assert!(target()
+            .resolve("peer", &trust)
+            .unwrap_err()
+            .message
+            .contains("连接方式"));
+        device.public_key = "replacement".into();
+        trust.upsert(device).unwrap();
+        assert!(target()
+            .resolve("peer", &trust)
+            .unwrap_err()
+            .message
+            .contains("配对"));
+        trust.remove("peer").unwrap();
+        assert!(target()
+            .resolve("peer", &trust)
+            .unwrap_err()
+            .message
+            .contains("请先完成设备配对"));
+    }
 
     #[tokio::test]
     async fn transfer_cancellation_wakes_without_polling() {

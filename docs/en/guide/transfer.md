@@ -31,7 +31,9 @@ If a transfer is interrupted, cancelled, or rejected, its temporary file is remo
 
 ## Queue, cancel, retry
 
-- You can select many files at once; they enter a send queue.
+- All destinations and batches share one outgoing queue. Desktop devices send up to two files at a time and mobile devices send one.
+- Files get a slot in queue order. Queued files do not connect to the peer or use up the time to accept. Scroll the transfer panel to cancel any queued file.
+- If the peer's pairing key or selected transport changes while a file is queued, check the pairing and transport before sending again.
 - Active transfers appear in a floating panel with direction, stage, percentage, transferred bytes, and current speed.
 - Every transfer can be cancelled on its own.
 - A send that failed or was interrupted keeps a Retry button in [transfer history](/en/guide/transfer#transfer-history).
