@@ -85,6 +85,7 @@ export function fileTransferRecord(result: FileTransferResult): TransferRecord {
 export function transferStageLabel(progress: FileTransferProgress): string {
   if (progress.stage === "queued") return "排队等待发送";
   if (progress.stage === "connecting") return "正在连接";
+  if (progress.stage === "resuming") return "核对续传数据";
   if (progress.stage === "hashing") return "计算校验值";
   if (progress.stage === "waiting") return progress.direction === "sent" ? "等待对方接受" : "准备接收";
   if (progress.stage === "verifying") return "校验并写入";

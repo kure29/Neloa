@@ -31,7 +31,11 @@ The transfer only starts once you choose Accept and save. Choosing Reject ends t
 
 An incoming file is first written to a temporary file and only published to the folder shown in the offer **after verification passes**. Change or reset the desktop destination in Settings. If the selected directory is missing, the transfer fails. The default is the `Neloa` folder under Downloads or the app’s Documents folder on iOS. Publication never overwrites an existing file — a name collision produces another name instead.
 
-If a transfer is interrupted, cancelled, or rejected, its temporary file is removed, so a half-written file never stays on disk.
+## Resume after a disconnect
+
+When both devices support resume, the receiver keeps up to eight interrupted files for 30 minutes each. Leave the receiving app running and resend a file of the same name and size from the same device. Accept it again in the same folder. Both peers check the existing bytes using incremental SHA-256 and restart from zero on a mismatch. The entire file still has to pass verification.
+
+Cancelling on the receiver discards the current partial file. Older devices start over. Resume state is lost on restart. After an abnormal exit you may need to remove leftover `.neloa-*.part` files manually.
 
 ## Queue, cancel, retry
 

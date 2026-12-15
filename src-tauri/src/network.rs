@@ -26,9 +26,11 @@ use rustls::{
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use snow::{params::NoiseParams, Builder, TransportState};
-use tauri::{AppHandle, Emitter};
+use tauri::{AppHandle, Emitter, Manager};
+
+mod resume;
 use tokio::{
-    fs::{File, OpenOptions},
+    fs::File,
     io::{
         AsyncRead, AsyncReadExt, AsyncSeekExt, AsyncWrite, AsyncWriteExt, BufReader, BufWriter,
         ReadBuf,
@@ -663,6 +665,7 @@ async fn run_network(runtime: NetworkRuntime) -> Result<(), String> {
         });
     }
     tokio::spawn(relay_worker.run(app.clone(), Arc::clone(&peers)));
+    app.manage(resume::Cache::default());
     let send_slots = Arc::new(Semaphore::new(MAX_OUTGOING_FILES));
     status.write().active = true;
     let pending: PendingConfirmations = Arc::new(Mutex::new(HashMap::new()));
@@ -1602,11 +1605,16 @@ async fn outgoing_file_transfer(
         "文件发送已取消",
     )
     .await?;
-    match decision {
-        WireMessage::FileDecision { accepted: true, .. } => {}
+    let requested = match decision {
+        WireMessage::FileDecision {
+            accepted: true,
+            offset,
+            ..
+        } => offset,
         WireMessage::FileDecision {
             accepted: false,
             reason,
+            ..
         } => {
             return Err(TransferFailure::rejected(
                 reason.unwrap_or_else(|| "对端拒绝接收文件".to_string()),
@@ -1618,12 +1626,28 @@ async fn outgoing_file_transfer(
             return Err(TransferFailure::failed(message));
         }
         _ => return Err(TransferFailure::failed("对端返回了错误的文件接收响应")),
+    };
+    if requested > 0
+        && !session
+            .peer
+            .capabilities
+            .iter()
+            .any(|c| c == "resume-prefix-v1")
+    {
+        return Err(TransferFailure::failed("对端未声明断点续传能力"));
     }
-
-    let mut file = start_file_read_ahead(source, info.size, cancel.clone());
+    let (base, mut send_hash) = resume::verify(
+        &mut session,
+        &mut source,
+        requested,
+        info.size,
+        cancel,
+        |n, start| emit_transfer_progress(&context.app, info, "resuming", n, start),
+    )
+    .await?;
+    let mut file = start_file_read_ahead(source, info.size - base, cancel.clone());
     let mut chunk_buffers = ChunkWriteBuffers::new();
-    let mut transferred = 0_u64;
-    let mut send_hash = Sha256::new();
+    let mut transferred = base;
     let started = Instant::now();
     let mut last_progress = Instant::now() - PROGRESS_INTERVAL;
 
@@ -1656,7 +1680,14 @@ async fn outgoing_file_transfer(
         transferred += read as u64;
         let _ = file.recycled.try_send(chunk);
         if should_emit_progress(&mut last_progress, transferred == info.size) {
-            emit_transfer_progress(&context.app, info, "transferring", transferred, started);
+            emit_progress_since(
+                &context.app,
+                info,
+                "transferring",
+                transferred,
+                started,
+                base,
+            );
         }
     }
 
@@ -1802,12 +1833,14 @@ async fn handle_incoming_file_transfer(
     let result: Result<(PathBuf, String, String), TransferFailure> = async {
         let destination = crate::receive_directory::current(&context.app)
             .map_err(TransferFailure::failed)?;
+        let resumable = session.peer.capabilities.iter().any(|c| c == "resume-prefix-v1");
         let available_bytes = destination.available().await;
         let (confirmation, decision) = oneshot::channel();
         context.pending_offers.lock().insert(transfer_id.clone(), confirmation);
         context.app.emit("file-offer", FileOfferEvent {
             destination: destination.path.to_string_lossy().into_owned(),
             available_bytes,
+            resumable,
             batch,
             transfer_id: transfer_id.clone(),
             peer_id: info.peer_id.clone(),
@@ -1823,39 +1856,48 @@ async fn handle_incoming_file_transfer(
             result = timeout(FILE_OFFER_TIMEOUT, decision) => matches!(result, Ok(Ok(true))),
         };
         context.pending_offers.lock().remove(&transfer_id);
-        if accepted {
+        let partial = if accepted {
             if let Err(message) = destination.prepare().await {
                 let _ = write_encrypted(&mut session.send, &mut session.transport,
                     &WireMessage::Error { message: "接收目录不可用".into() }).await;
                 let _ = finish_stream(&mut session.send);
                 return Err(TransferFailure::failed(message));
             }
-            if let Err(message) = destination.check_space(size).await {
+            let cache = context.app.state::<resume::Cache>();
+            let partial = cache.open(session.remote_static, &destination.path, &info.name, size, resumable).await?;
+            if let Err(message) = destination.check_space(size - partial.offset).await {
+                partial.save();
                 let _ = write_encrypted(&mut session.send, &mut session.transport,
                     &WireMessage::Error { message: "接收端存储空间不足".into() }).await;
                 let _ = finish_stream(&mut session.send);
                 return Err(TransferFailure::failed(message));
             }
-        }
+            Some(partial)
+        } else { None };
         let response = write_encrypted(
             &mut session.send,
             &mut session.transport,
             &WireMessage::FileDecision {
+                offset: partial.as_ref().map_or(0, |part| part.offset),
                 accepted,
                 reason: (!accepted).then(|| "接收端已拒绝或请求超时".to_string()),
             },
         ).await;
-        if !accepted {
+        let Some(partial) = partial else {
             let _ = finish_stream(&mut session.send);
             return Err(TransferFailure::rejected("已拒绝接收文件"));
+        };
+        if let Err(error) = response {
+            partial.save();
+            return Err(TransferFailure::failed(error));
         }
-        response.map_err(TransferFailure::failed)?;
         can_send_failure = true;
 
         emit_transfer_progress(&context.app, &info, "transferring", 0, Instant::now());
         let (path, verified_sha256) = receive_file_payload(
             &context.app,
-            &destination.path,
+            &destination,
+            partial,
             &info,
             offered_sha256.as_deref(),
             &cancel,
@@ -1998,13 +2040,20 @@ fn start_file_read_ahead(
     ReadAheadFile { chunks, recycled }
 }
 
-fn start_file_write_behind(file: File) -> WriteBehindFile {
+struct WriteSeed(File, u64, Sha256);
+
+impl From<File> for WriteSeed {
+    fn from(file: File) -> Self {
+        Self(file, 0, Sha256::new())
+    }
+}
+
+fn start_file_write_behind(file: impl Into<WriteSeed>) -> WriteBehindFile {
+    let WriteSeed(file, mut written, mut hasher) = file.into();
     let (chunks, mut chunk_receiver) = mpsc::channel::<(u64, Vec<u8>)>(FILE_PIPELINE_DEPTH);
     let (recycled_sender, recycled) = mpsc::channel(FILE_PIPELINE_DEPTH);
     let task = tokio::spawn(async move {
         let mut file = BufWriter::with_capacity(FILE_IO_BUFFER_SIZE, file);
-        let mut hasher = Sha256::new();
-        let mut written = 0_u64;
         while let Some((offset, bytes)) = chunk_receiver.recv().await {
             if offset != written {
                 return Err(TransferFailure::failed("文件写入队列偏移无效"));
@@ -2052,23 +2101,54 @@ impl WriteBehindFile {
 
 async fn receive_file_payload(
     app: &AppHandle,
-    download_dir: &Path,
+    destination: &crate::receive_directory::Destination,
+    partial: resume::Partial,
     info: &TransferInfo,
     offered_sha256: Option<&str>,
     cancel: &TransferCancellation,
     session: &mut NoiseSession,
 ) -> Result<(PathBuf, String), TransferFailure> {
-    let temporary_path = download_dir.join(format!(".neloa-{}.part", info.id));
-    let file = OpenOptions::new()
-        .create_new(true)
-        .write(true)
-        .open(&temporary_path)
+    let download_dir = &destination.path;
+    let temporary_path = partial.path().to_owned();
+    let mut output = partial.reopen()?;
+    let (base, digest) = match resume::verify(
+        session,
+        &mut output,
+        partial.offset,
+        info.size,
+        cancel,
+        |n, start| emit_transfer_progress(app, info, "resuming", n, start),
+    )
+    .await
+    {
+        Ok(state) => state,
+        Err(error) => {
+            if error.status == "failed" {
+                partial.save();
+            }
+            return Err(error);
+        }
+    };
+    if base != partial.offset {
+        output
+            .set_len(base)
+            .await
+            .map_err(|e| TransferFailure::failed(e.to_string()))?;
+        destination
+            .check_space(info.size)
+            .await
+            .map_err(TransferFailure::failed)?;
+    }
+    let mut interrupted = false;
+    let file = output
+        .seek(io::SeekFrom::Start(base))
         .await
+        .map(|_| WriteSeed(output, base, digest))
         .map_err(|error| TransferFailure::failed(format!("无法创建临时接收文件：{error}")))?;
     let mut writer = Some(start_file_write_behind(file));
 
     let receive_result = async {
-        let mut transferred = 0_u64;
+        let mut transferred = base;
         let mut record_buffers = SecureRecordBuffers::new();
         let started = Instant::now();
         let mut last_progress = Instant::now() - PROGRESS_INTERVAL;
@@ -2087,7 +2167,10 @@ async fn receive_file_payload(
                 "文件传输长时间没有数据",
                 "文件接收已取消",
             )
-            .await?;
+            .await
+            .inspect_err(|e| {
+                interrupted = e.status == "failed" && !is_cancelled(cancel);
+            })?;
             match record {
                 BorrowedSecureRecord::FileChunk { offset, bytes } => {
                     if offset != transferred {
@@ -2109,7 +2192,7 @@ async fn receive_file_payload(
                         .map_err(|_| TransferFailure::failed("文件写入任务意外结束"))?;
                     transferred += length as u64;
                     if should_emit_progress(&mut last_progress, transferred == info.size) {
-                        emit_transfer_progress(app, info, "transferring", transferred, started);
+                        emit_progress_since(app, info, "transferring", transferred, started, base);
                     }
                 }
                 BorrowedSecureRecord::Control(WireMessage::FileComplete { size, sha256 }) => {
@@ -2147,6 +2230,11 @@ async fn receive_file_payload(
         file.abort().await;
     }
     if receive_result.is_err() {
+        if interrupted && partial.save() {
+            return Err(TransferFailure::failed(
+                "连接中断，已接收部分将保留 30 分钟，请在发送端重试",
+            ));
+        }
         let _ = tokio::fs::remove_file(&temporary_path).await;
     }
     receive_result
@@ -2365,9 +2453,20 @@ fn emit_transfer_progress(
     transferred: u64,
     started: Instant,
 ) {
+    emit_progress_since(app, info, stage, transferred, started, 0);
+}
+
+fn emit_progress_since(
+    app: &AppHandle,
+    info: &TransferInfo,
+    stage: &str,
+    transferred: u64,
+    started: Instant,
+    base: u64,
+) {
     let elapsed = started.elapsed().as_secs_f64();
     let bytes_per_second = if elapsed > 0.0 {
-        (transferred as f64 / elapsed) as u64
+        (transferred.saturating_sub(base) as f64 / elapsed) as u64
     } else {
         0
     };
@@ -2469,7 +2568,13 @@ enum WireMessage {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         sha256: Option<String>,
     },
+    FilePrefix {
+        offset: u64,
+        sha256: String,
+    },
     FileDecision {
+        #[serde(default)]
+        offset: u64,
         accepted: bool,
         reason: Option<String>,
     },
@@ -3618,7 +3723,7 @@ mod tests {
     async fn write_behind_pipeline_preserves_size_and_digest() {
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("received.part");
-        let file = OpenOptions::new()
+        let file = tokio::fs::OpenOptions::new()
             .create_new(true)
             .write(true)
             .open(&path)
@@ -3912,6 +4017,7 @@ mod tests {
                 &mut session.send,
                 &mut session.transport,
                 &WireMessage::FileDecision {
+                    offset: 0,
                     accepted: true,
                     reason: None,
                 },
