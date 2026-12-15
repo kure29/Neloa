@@ -1802,10 +1802,12 @@ async fn handle_incoming_file_transfer(
     let result: Result<(PathBuf, String, String), TransferFailure> = async {
         let destination = crate::receive_directory::current(&context.app)
             .map_err(TransferFailure::failed)?;
+        let available_bytes = destination.available().await;
         let (confirmation, decision) = oneshot::channel();
         context.pending_offers.lock().insert(transfer_id.clone(), confirmation);
         context.app.emit("file-offer", FileOfferEvent {
             destination: destination.path.to_string_lossy().into_owned(),
+            available_bytes,
             batch,
             transfer_id: transfer_id.clone(),
             peer_id: info.peer_id.clone(),
@@ -1825,6 +1827,12 @@ async fn handle_incoming_file_transfer(
             if let Err(message) = destination.prepare().await {
                 let _ = write_encrypted(&mut session.send, &mut session.transport,
                     &WireMessage::Error { message: "接收目录不可用".into() }).await;
+                let _ = finish_stream(&mut session.send);
+                return Err(TransferFailure::failed(message));
+            }
+            if let Err(message) = destination.check_space(size).await {
+                let _ = write_encrypted(&mut session.send, &mut session.transport,
+                    &WireMessage::Error { message: "接收端存储空间不足".into() }).await;
                 let _ = finish_stream(&mut session.send);
                 return Err(TransferFailure::failed(message));
             }

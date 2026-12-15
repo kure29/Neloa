@@ -78,6 +78,7 @@ export interface FileBatch {
 
 export interface FileOffer {
   destination: string;
+  availableBytes?: number | null;
   batch?: FileBatch | null;
   transferId: string;
   peerId: string;

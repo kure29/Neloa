@@ -219,6 +219,7 @@ pub(crate) struct FileBatch {
 #[serde(rename_all = "camelCase")]
 pub(crate) struct FileOfferEvent {
     pub destination: String,
+    pub available_bytes: Option<u64>,
     pub batch: Option<FileBatch>,
     pub transfer_id: String,
     pub peer_id: String,
