@@ -35,6 +35,8 @@ use tokio::{
 };
 use uuid::Uuid;
 
+mod lan_pool;
+
 use crate::{
     bluetooth::{BluetoothHandle, IncomingBluetoothLink},
     clipboard::{validate_clipboard_text, ClipboardService},
@@ -140,6 +142,7 @@ impl AsyncRead for SessionReceive {
 struct TransportConnector {
     bluetooth: BluetoothHandle,
     quic: Endpoint,
+    files: lan_pool::Pool,
     relay: RelayClientHandle,
     peer_to_peer: PeerToPeerHandle,
 }
@@ -652,6 +655,7 @@ async fn run_network(runtime: NetworkRuntime) -> Result<(), String> {
     let connector = TransportConnector {
         bluetooth: bluetooth.clone(),
         quic: endpoint.clone(),
+        files: lan_pool::Pool::default(),
         relay: relay.clone(),
         peer_to_peer,
     };
@@ -689,10 +693,6 @@ async fn run_network(runtime: NetworkRuntime) -> Result<(), String> {
                             .await
                             .map_err(|_| "接收连接超时".to_string())?
                             .map_err(|error| format!("无法接收 QUIC 连接：{error}"))?;
-                        let (send, receive) = timeout(CONNECT_TIMEOUT, connection.accept_bi())
-                            .await
-                            .map_err(|_| "等待加密会话超时".to_string())?
-                            .map_err(|error| format!("无法接收 QUIC 数据流：{error}"))?;
                         let context = IncomingContext {
                             file: FileTransferContext {
                                 app: app.clone(),
@@ -705,13 +705,7 @@ async fn run_network(runtime: NetworkRuntime) -> Result<(), String> {
                             clipboard,
                             pending_pairing: pending,
                         };
-                        handle_incoming(
-                            context,
-                            SessionSend::Quic(send),
-                            SessionReceive::Quic(receive),
-                            None,
-                        )
-                        .await
+                        lan_pool::accept(connection, context).await
                     }.await;
                     if let Err(error) = result {
                         let _ = app.emit("network-error", error);
@@ -1485,10 +1479,23 @@ async fn outgoing_file_transfer(
         .find(&peer.id)
         .ok_or_else(|| TransferFailure::failed("请先完成设备配对"))?;
     let expected_key = decode_public_key(&trusted.public_key).map_err(TransferFailure::failed)?;
-    let (send, receive) = connector
-        .connect(peer, trusted.transport_preference)
-        .await
-        .map_err(TransferFailure::failed)?;
+    let (send, receive) = if trusted.transport_preference == TransportPreference::Lan {
+        let (tx, rx) = connector
+            .files
+            .open(&connector.quic, peer)
+            .await
+            .map_err(|e| {
+                TransferFailure::failed(format!(
+                    "局域网直连失败：{e}。请检查本地网络权限、防火墙和客户端隔离设置"
+                ))
+            })?;
+        (SessionSend::Quic(tx), SessionReceive::Quic(rx))
+    } else {
+        connector
+            .connect(peer, trusted.transport_preference)
+            .await
+            .map_err(TransferFailure::failed)?
+    };
     let mut session = initiator_handshake(send, receive, &context.identity, &context.local, "file")
         .await
         .map_err(TransferFailure::failed)?;
@@ -2792,6 +2799,13 @@ async fn connect_quic(
     endpoint: &Endpoint,
     peer: &PeerDevice,
 ) -> Result<(SendStream, RecvStream), String> {
+    dial_quic(endpoint, peer).await.map(|(_, stream)| stream)
+}
+
+async fn dial_quic(
+    endpoint: &Endpoint,
+    peer: &PeerDevice,
+) -> Result<(quinn::Connection, (SendStream, RecvStream)), String> {
     let mut addresses = peer
         .addresses
         .iter()
@@ -2813,10 +2827,11 @@ async fn connect_quic(
                 .map_err(|error| format!("无法创建 QUIC 连接：{error}"))?
                 .await
                 .map_err(|error| format!("无法连接设备：{error}"))?;
-            connection
+            let stream = connection
                 .open_bi()
                 .await
-                .map_err(|error| format!("无法打开加密数据流：{error}"))
+                .map_err(|error| format!("无法打开加密数据流：{error}"))?;
+            Ok::<_, String>((connection, stream))
         })
         .collect::<FuturesUnordered<_>>();
     timeout(CONNECT_TIMEOUT, async {
