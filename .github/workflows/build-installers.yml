@@ -1,4 +1,4 @@
-name: Publish Neloa v0.1.14
+name: Build Neloa v0.1.14 Android
 
 on:
   push:
@@ -14,91 +14,10 @@ env:
   TAG: v0.1.14
 
 concurrency:
-  group: neloa-v0.1.14
+  group: neloa-v0.1.14-android
   cancel-in-progress: false
 
 jobs:
-  desktop:
-    name: ${{ matrix.name }}
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 90
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - name: Windows x64
-            os: windows-latest
-            args: --bundles nsis
-            rust_targets: ""
-            cache_key: windows-x64
-          - name: macOS Universal
-            os: macos-latest
-            args: --target universal-apple-darwin --bundles dmg
-            rust_targets: aarch64-apple-darwin,x86_64-apple-darwin
-            cache_key: macos-universal
-
-    steps:
-      - name: Check out repository
-        uses: actions/checkout@v7
-        with:
-          ref: ${{ env.SOURCE }}
-          persist-credentials: false
-
-      - name: Set up Node.js
-        uses: actions/setup-node@v7
-        with:
-          node-version: 22
-          cache: npm
-
-      - name: Set up Rust
-        uses: dtolnay/rust-toolchain@stable
-        with:
-          targets: ${{ matrix.rust_targets }}
-
-      - name: Cache Rust dependencies
-        uses: Swatinem/rust-cache@v2
-        with:
-          workspaces: ./src-tauri -> target
-          shared-key: ${{ matrix.cache_key }}
-
-      - name: Install frontend dependencies
-        run: npm ci
-
-      - name: Configure macOS ad-hoc signing
-        if: runner.os == 'macOS'
-        shell: bash
-        run: echo "APPLE_SIGNING_IDENTITY=-" >> "$GITHUB_ENV"
-
-      - name: Build and verify desktop installer
-        shell: bash
-        run: |
-          set -euo pipefail
-          npm run tauri -- build --ci ${{ matrix.args }}
-          mkdir -p out
-          if [[ "$RUNNER_OS" == macOS ]]; then
-            dmg="src-tauri/target/universal-apple-darwin/release/bundle/dmg/Neloa_${VERSION}_universal.dmg"
-            hdiutil verify "$dmg"
-            mkdir -p "$RUNNER_TEMP/neloa-dmg"
-            hdiutil attach -readonly -nobrowse -mountpoint "$RUNNER_TEMP/neloa-dmg" "$dmg"
-            app="$RUNNER_TEMP/neloa-dmg/Neloa.app"
-            codesign --verify --deep --strict --verbose=2 "$app"
-            test "$(plutil -extract CFBundleShortVersionString raw "$app/Contents/Info.plist")" = "$VERSION"
-            lipo -verify_arch arm64 x86_64 "$app/Contents/MacOS/$(plutil -extract CFBundleExecutable raw "$app/Contents/Info.plist")"
-            hdiutil detach "$RUNNER_TEMP/neloa-dmg"
-            cp "$dmg" out/
-          else
-            exe="src-tauri/target/release/bundle/nsis/Neloa_${VERSION}_x64-setup.exe"
-            test "$(head -c 2 "$exe")" = MZ
-            cp "$exe" out/
-          fi
-
-      - uses: actions/upload-artifact@v4
-        with:
-          name: ${{ matrix.cache_key }}
-          path: out/*
-          if-no-files-found: error
-          compression-level: 0
-
   android:
     name: ${{ matrix.name }}
     runs-on: ubuntu-latest
@@ -176,11 +95,32 @@ jobs:
           chmod 600 "$keystore_path"
           echo "keystore_path=$keystore_path" >> "$GITHUB_OUTPUT"
 
+      - name: Add the Google-hosted Maven Central mirror for this runner
+        run: |
+          mkdir -p "$HOME/.gradle/init.d"
+          cat > "$HOME/.gradle/init.d/central-mirror.gradle" <<'GRADLE'
+          allprojects {
+              buildscript.repositories {
+                  google()
+                  maven { url = uri("https://maven-central.storage-download.googleapis.com/maven2/") }
+              }
+              repositories {
+                  google()
+                  maven { url = uri("https://maven-central.storage-download.googleapis.com/maven2/") }
+              }
+          }
+          GRADLE
+
       - name: Build signed Android package
         env:
           ANDROID_KEYSTORE_PATH: ${{ steps.android-signing.outputs.keystore_path }}
           ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
-        run: npm run tauri -- android build --target aarch64 --split-per-abi --apk --ci
+        run: |
+          for attempt in 1 2 3; do
+            if npm run tauri -- android build --target aarch64 --split-per-abi --apk --ci; then exit 0; fi
+            sleep $((30 * attempt))
+          done
+          exit 1
 
       - name: Verify APK signature, app ID, version and ABI
         run: |
@@ -203,153 +143,3 @@ jobs:
           if-no-files-found: error
           compression-level: 0
 
-  ios:
-    name: iOS ARM64 unsigned IPA
-    runs-on: macos-latest
-    timeout-minutes: 90
-    steps:
-      - name: Check out repository
-        uses: actions/checkout@v7
-        with:
-          ref: ${{ env.SOURCE }}
-          persist-credentials: false
-
-      - name: Set up Node.js
-        uses: actions/setup-node@v7
-        with:
-          node-version: 22
-          cache: npm
-
-      - name: Set up Rust
-        uses: dtolnay/rust-toolchain@stable
-        with:
-          targets: aarch64-apple-ios,aarch64-apple-ios-sim
-
-      - name: Cache Rust dependencies
-        uses: Swatinem/rust-cache@v2
-        with:
-          workspaces: ./src-tauri -> target
-          shared-key: ios-arm64
-
-      - name: Install frontend dependencies
-        run: npm ci
-
-      - name: Build unsigned iOS archive
-        run: |
-          set -euo pipefail
-          export CARGO_BUILD_RUSTFLAGS="--remap-path-prefix=$HOME=/Users/build"
-          export PATH="$(rustc --print sysroot)/bin:$PATH"
-          npm run tauri -- ios build --no-sign --ci
-          mkdir -p out
-          ipa="$(find src-tauri/gen/apple/build -name '*.ipa' -type f -print -quit)"
-          test -n "$ipa"
-          unzip -q "$ipa" -d "$RUNNER_TEMP/ipa"
-          app="$(find "$RUNNER_TEMP/ipa/Payload" -maxdepth 1 -name '*.app' -type d -print -quit)"
-          test "$(plutil -extract CFBundleShortVersionString raw "$app/Info.plist")" = "$VERSION"
-          test "$(plutil -extract CFBundleIdentifier raw "$app/Info.plist")" = com.kure29.neloa
-          lipo -verify_arch arm64 "$app/$(plutil -extract CFBundleExecutable raw "$app/Info.plist")"
-          cp "$ipa" "out/Neloa_${VERSION}_unsigned.ipa"
-
-      - uses: actions/upload-artifact@v4
-        with:
-          name: ios-arm64
-          path: out/*.ipa
-          if-no-files-found: error
-          compression-level: 0
-
-  publish:
-    name: Verify packages and publish stable release
-    needs: [desktop, android, ios]
-    runs-on: ubuntu-latest
-    timeout-minutes: 25
-    permissions:
-      actions: read
-      contents: write
-    env:
-      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-      GH_REPO: ${{ github.repository }}
-    steps:
-      - uses: actions/download-artifact@v4
-        with:
-          path: packages
-          merge-multiple: true
-
-      - name: Verify main, CI and expected installers
-        working-directory: packages
-        run: |
-          set -euo pipefail
-          test "$(gh api "repos/$GH_REPO/commits/main" --jq .sha)" = "$SOURCE"
-          for attempt in {1..45}; do
-            status="$(gh run list --commit "$SOURCE" --event push --json name,status,conclusion --jq '[.[] | select(.name == "CI")][0] | .conclusion // ""')"
-            if [[ "$status" == success ]]; then break; fi
-            if [[ "$status" == failure || "$status" == cancelled ]]; then exit 1; fi
-            sleep 15
-          done
-          test "$status" = success
-          files=("Neloa_${VERSION}_arm64.apk" "Neloa_${VERSION}_universal.dmg" "Neloa_${VERSION}_unsigned.ipa" "Neloa_${VERSION}_x64-setup.exe")
-          for f in "${files[@]}"; do test -s "$f"; done
-          sha256sum "${files[@]}" | tee SHA256SUMS.txt
-
-      - name: Stage installers and validate draft
-        working-directory: packages
-        run: |
-          set -euo pipefail
-          cat > ../notes.md <<'NOTES'
-          ## Neloa 0.1.14
-
-          建议发送端和接收端一起更新，以使用批量确认、暂停和断点续传。
-
-          - 多文件可以一次确认，传输面板显示预计剩余时间。发送端可以暂停或继续单个文件。
-          - 意外断线后，保持接收端应用运行，在 30 分钟内重新发送原文件。接收端再次确认后，双方先核对已有数据，再继续传输。
-          - 桌面端支持选择接收目录、发送文件夹和检查磁盘空间。文件夹以 ZIP 发送，包含隐藏文件，需要手动解压。
-          - 新增二维码照片辅助核对配对、已配对设备局域网测速和主题切换。两端仍需分别确认配对。
-          - Android 设备之间可使用点对点 Wi-Fi，Apple 设备之间可使用蓝牙。改进 Android 大文件读取、QUIC 连接复用与稳定性。
-
-          ## What's new
-
-          Update both peers for batch approval, pause and resume. To resume after a disconnect, keep the receiver running and resend the same file within 30 minutes. Confirm the new offer to verify the existing data and continue.
-
-          Desktop adds custom destinations and ZIP folder transfers, including hidden files. This release also adds storage checks, time estimates, QR photo verification, LAN speed tests, Wi-Fi Direct between Android devices and Bluetooth between Apple devices. It improves large file handling and fixes a QUIC disconnect during sustained transfers.
-
-          ## 安装包 / Downloads
-
-          | 平台 | 文件 | 签名及安装 |
-          | --- | --- | --- |
-          | macOS | [Universal DMG](https://github.com/kure29/Neloa/releases/download/v0.1.14/Neloa_0.1.14_universal.dmg) | Intel 和 Apple Silicon，ad-hoc 签名 |
-          | Windows | [x64 安装包](https://github.com/kure29/Neloa/releases/download/v0.1.14/Neloa_0.1.14_x64-setup.exe) | 未商业签名，SmartScreen 可能提示未知发布者 |
-          | Android | [ARM64 APK](https://github.com/kure29/Neloa/releases/download/v0.1.14/Neloa_0.1.14_arm64.apk) | 项目正式密钥签名 |
-          | iOS | [ARM64 IPA](https://github.com/kure29/Neloa/releases/download/v0.1.14/Neloa_0.1.14_unsigned.ipa) | 未签名，需自行重签 / Re-sign with your own certificate and provisioning profile |
-
-          [安装指南](https://kure29.github.io/Neloa/guide/install) · [Installation guide](https://kure29.github.io/Neloa/en/guide/install) · [Full changelog](https://github.com/kure29/Neloa/compare/v0.1.13...v0.1.14)
-
-          ## SHA-256
-          NOTES
-          echo '~~~text' >> ../notes.md
-          cat SHA256SUMS.txt >> ../notes.md
-          echo '~~~' >> ../notes.md
-          if gh release view "$TAG" --json isDraft,targetCommitish > ../existing.json; then
-            jq -e --arg sha "$SOURCE" '.isDraft and .targetCommitish == $sha' ../existing.json
-          else
-            gh release create "$TAG" --target "$SOURCE" --draft --title "Neloa $TAG" --notes-file ../notes.md
-          fi
-          gh release upload "$TAG" Neloa_* SHA256SUMS.txt --clobber
-          gh release download "$TAG" --dir ../staged
-          (cd ../staged && sha256sum -c SHA256SUMS.txt)
-          cmp SHA256SUMS.txt ../staged/SHA256SUMS.txt
-          test "$(find ../staged -type f | wc -l)" = 5
-          gh release edit "$TAG" --target "$SOURCE" --notes-file ../notes.md --draft=false --prerelease=false --latest
-
-      - name: Check published tag and public downloads
-        run: |
-          set -euo pipefail
-          test "$(gh api "repos/$GH_REPO/commits/$TAG" --jq .sha)" = "$SOURCE"
-          gh release view "$TAG" --json url,tagName,isDraft,isPrerelease,assets --jq '{url,tagName,isDraft,isPrerelease,assets:[.assets[]|{name,size,url}]}'
-          mkdir public
-          cd public
-          for file in ../packages/*; do
-            name="$(basename "$file")"
-            curl -fsSL --retry 5 --retry-delay 5 --retry-all-errors "https://github.com/$GH_REPO/releases/download/$TAG/$name" -o "$name"
-          done
-          cmp ../packages/SHA256SUMS.txt SHA256SUMS.txt
-          sha256sum -c SHA256SUMS.txt
-          test "$(gh api "repos/$GH_REPO/releases/latest" --jq .tag_name)" = "$TAG"
