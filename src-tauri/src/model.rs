@@ -12,6 +12,7 @@ pub(crate) const CAPABILITIES: &[&str] = &[
     "pairing",
     "noise-xx",
     "test-message",
+    "lan-speed-v1",
     "file-transfer",
     "streaming-file-hash",
     "file-batch-v1",

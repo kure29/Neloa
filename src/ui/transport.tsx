@@ -1,7 +1,10 @@
 import type { NeloaState } from "../lib/useNeloa";
 import type { PeerDevice, TransportPreference } from "../types";
 import { Icon } from "./icons";
-import { cx } from "./kit";
+import { useState } from "react";
+import { measureLan } from "../bridge";
+import { formatBytes } from "../lib/format";
+import { IconButton, cx } from "./kit";
 
 const PEER_TO_PEER_CAPABILITY = "transport-peer-to-peer-wifi";
 const BLUETOOTH_CAPABILITY = "transport-bluetooth";
@@ -67,5 +70,36 @@ export function TransportSelect({
       </select>
       <Icon name="chevron" size={13} />
     </label>
+  );
+}
+
+export function LanSpeedButton({ app, peer }: { app: NeloaState; peer: PeerDevice }) {
+  const [running, setRunning] = useState(false);
+  if (app.transportPreferenceFor(peer.id) !== "lan" || !peer.addresses.length ||
+      !peer.capabilities.includes("lan-speed-v1")) return null;
+
+  async function measure() {
+    setRunning(true);
+    app.showToast(`正在向 ${peer.name} 发送 12 MiB 测速数据…`);
+    try {
+      const rate = await measureLan(peer.id);
+      app.showToast(`发往 ${peer.name} 的局域网速度约为 ${formatBytes(rate)}/s`, "ok");
+    } catch (error) {
+      app.showToast(error instanceof Error ? error.message : String(error), "danger");
+    } finally {
+      setRunning(false);
+    }
+  }
+
+  return (
+    <IconButton
+      label={running ? "正在测速" : "局域网测速（发送 12 MiB）"}
+      icon={running ? "clock" : "pulse"}
+      disabled={running}
+      onClick={(event) => {
+        event.stopPropagation();
+        void measure();
+      }}
+    />
   );
 }

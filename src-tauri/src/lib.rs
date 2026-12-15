@@ -1126,6 +1126,12 @@ async fn decide_pairing(
 }
 
 #[tauri::command(rename_all = "camelCase")]
+async fn measure_lan(peer_id: String, state: tauri::State<'_, AppState>) -> Result<u64, String> {
+    let peer = find_peer(&state, &peer_id)?;
+    state.network.measure_lan(peer).await
+}
+
+#[tauri::command(rename_all = "camelCase")]
 async fn send_test_message(
     peer_id: String,
     text: String,
@@ -1578,6 +1584,7 @@ pub fn run() {
             get_diagnostics_snapshot,
             begin_pairing,
             decide_pairing,
+            measure_lan,
             send_test_message,
             start_file_transfer,
             decide_file_offer,

@@ -450,6 +450,11 @@ export async function decidePairing(sessionId: string, accepted: boolean): Promi
   await invoke("decide_pairing", { sessionId, accepted });
 }
 
+export async function measureLan(peerId: string): Promise<number> {
+  if (!isDesktopRuntime) throw new Error("请在 Neloa 客户端中测速");
+  return invoke<number>("measure_lan", { peerId });
+}
+
 export async function sendTestMessage(peerId: string, text: string): Promise<TestMessageEvent> {
   if (!isDesktopRuntime) {
     const trusted = previewTrustedDevices.find((device) => device.id === peerId);
