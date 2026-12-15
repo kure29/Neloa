@@ -303,7 +303,7 @@ struct ReadAheadFile {
 }
 
 struct WriteBehindFile {
-    chunks: Option<mpsc::Sender<(u64, Vec<u8>)>>,
+    chunks: mpsc::Sender<(u64, Vec<u8>)>,
     recycled: mpsc::Receiver<Vec<u8>>,
     task: tokio::task::JoinHandle<Result<(u64, String), TransferFailure>>,
 }
@@ -1224,7 +1224,13 @@ async fn incoming_test_message(
         return Ok(());
     }
 
-    let (id, text) = match read_encrypted(&mut session.receive, &mut session.transport).await? {
+    let (id, text) = match timeout(
+        FILE_IDLE_TIMEOUT,
+        read_encrypted(&mut session.receive, &mut session.transport),
+    )
+    .await
+    .map_err(|_| "等待测试消息超时".to_string())??
+    {
         WireMessage::TestMessage { id, text } => (id, text),
         _ => return Err("可信会话中收到了错误的消息类型".to_string()),
     };
@@ -1887,9 +1893,24 @@ fn start_file_write_behind(file: File) -> WriteBehindFile {
         Ok((written, hex::encode(hasher.finalize())))
     });
     WriteBehindFile {
-        chunks: Some(chunks),
+        chunks,
         recycled,
         task,
+    }
+}
+
+impl WriteBehindFile {
+    // Consume the writer even on failure so cleanup cannot poll a completed task.
+    async fn finish(self) -> Result<(u64, String), TransferFailure> {
+        drop(self.chunks);
+        self.task
+            .await
+            .map_err(|error| TransferFailure::failed(format!("文件写入任务意外结束：{error}")))?
+    }
+
+    async fn abort(self) {
+        self.task.abort();
+        let _ = self.task.await;
     }
 }
 
@@ -1922,8 +1943,7 @@ async fn receive_file_payload(
         .open(&temporary_path)
         .await
         .map_err(|error| TransferFailure::failed(format!("无法创建临时接收文件：{error}")))?;
-    let mut file = start_file_write_behind(file);
-    let mut writer_completed = false;
+    let mut writer = Some(start_file_write_behind(file));
 
     let receive_result = async {
         let mut transferred = 0_u64;
@@ -1956,6 +1976,9 @@ async fn receive_file_payload(
                     {
                         return Err(TransferFailure::failed("文件分块大小无效"));
                     }
+                    let file = writer
+                        .as_mut()
+                        .ok_or_else(|| TransferFailure::failed("文件写入队列已关闭"))?;
                     let mut owned = file
                         .recycled
                         .try_recv()
@@ -1963,8 +1986,6 @@ async fn receive_file_payload(
                     owned.clear();
                     owned.extend_from_slice(bytes);
                     file.chunks
-                        .as_ref()
-                        .ok_or_else(|| TransferFailure::failed("文件写入队列已关闭"))?
                         .send((offset, owned))
                         .await
                         .map_err(|_| TransferFailure::failed("文件写入任务意外结束"))?;
@@ -1978,11 +1999,10 @@ async fn receive_file_payload(
                         return Err(TransferFailure::failed("接收文件大小与发送信息不一致"));
                     }
                     validate_sha256(&sha256).map_err(TransferFailure::failed)?;
-                    drop(file.chunks.take());
-                    let (written, actual_sha256) = (&mut file.task).await.map_err(|error| {
-                        TransferFailure::failed(format!("文件写入任务意外结束：{error}"))
-                    })??;
-                    writer_completed = true;
+                    let file = writer
+                        .take()
+                        .ok_or_else(|| TransferFailure::failed("文件写入队列已关闭"))?;
+                    let (written, actual_sha256) = file.finish().await?;
                     if written != info.size {
                         return Err(TransferFailure::failed("写入文件大小与发送信息不一致"));
                     }
@@ -2006,10 +2026,8 @@ async fn receive_file_payload(
     }
     .await;
 
-    if !writer_completed {
-        drop(file.chunks.take());
-        file.task.abort();
-        let _ = file.task.await;
+    if let Some(file) = writer {
+        file.abort().await;
     }
     if receive_result.is_err() {
         let _ = tokio::fs::remove_file(&temporary_path).await;
@@ -2390,6 +2408,12 @@ impl SecureRecordBuffers {
     }
 }
 
+async fn read_handshake_frame(receive: &mut SessionReceive) -> Result<Vec<u8>, String> {
+    timeout(FILE_IDLE_TIMEOUT, read_frame(receive))
+        .await
+        .map_err(|_| "等待 Noise 握手消息超时".to_string())?
+}
+
 async fn initiator_handshake(
     mut send: SessionSend,
     mut receive: SessionReceive,
@@ -2410,7 +2434,7 @@ async fn initiator_handshake(
         .map_err(|error| format!("无法生成 Noise 握手消息 1：{error}"))?;
     write_frame(&mut send, &output[..size]).await?;
 
-    let message = read_frame(&mut receive).await?;
+    let message = read_handshake_frame(&mut receive).await?;
     let size = noise
         .read_message(&message, &mut output)
         .map_err(|error| format!("无法验证 Noise 握手消息 2：{error}"))?;
@@ -2444,7 +2468,7 @@ async fn responder_handshake(
         .map_err(|error| format!("无法初始化 Noise 响应方：{error}"))?;
     let mut output = vec![0_u8; FRAME_LIMIT];
 
-    let message = read_frame(&mut receive).await?;
+    let message = read_handshake_frame(&mut receive).await?;
     noise
         .read_message(&message, &mut output)
         .map_err(|error| format!("无法验证 Noise 握手消息 1：{error}"))?;
@@ -2457,7 +2481,7 @@ async fn responder_handshake(
         .map_err(|error| format!("无法生成 Noise 握手消息 2：{error}"))?;
     write_frame(&mut send, &output[..size]).await?;
 
-    let message = read_frame(&mut receive).await?;
+    let message = read_handshake_frame(&mut receive).await?;
     let size = noise
         .read_message(&message, &mut output)
         .map_err(|error| format!("无法验证 Noise 握手消息 3：{error}"))?;
@@ -2833,6 +2857,9 @@ fn insecure_quic_client_config() -> Result<ClientConfig, String> {
 fn lan_transport_config() -> Arc<TransportConfig> {
     let mut transport = TransportConfig::default();
     transport
+        // Consent can take 120s. Ping before Quinn's 30s idle deadline, including
+        // when an older peer still advertises that default.
+        .keep_alive_interval(Some(Duration::from_secs(10)))
         .max_concurrent_bidi_streams(16_u8.into())
         .max_concurrent_uni_streams(0_u8.into())
         .stream_receive_window(VarInt::from_u32(LAN_STREAM_WINDOW))
@@ -3007,6 +3034,15 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
+    async fn stalled_handshake_has_its_own_deadline() {
+        let (stream, _peer) = tokio::io::duplex(1);
+        let (reader, _) = tokio::io::split(stream);
+        let mut receive = SessionReceive::Relay(reader);
+        let error = read_handshake_frame(&mut receive).await.unwrap_err();
+        assert!(error.contains("握手消息超时"));
+    }
+
+    #[tokio::test(start_paused = true)]
     async fn backpressured_frame_write_has_a_deadline() {
         let (stream, _blocked_peer) = tokio::io::duplex(1);
         let (_, writer) = tokio::io::split(stream);
@@ -3034,6 +3070,33 @@ mod tests {
         );
         assert!(message.contains("文件已校验并保存"));
         assert!(message.contains("connection reset"));
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    #[ignore = "waits past Quinn's 30-second idle timeout in real time"]
+    async fn quic_consent_survives_idle_timeout() {
+        let server = make_endpoint(0).unwrap();
+        let address = SocketAddr::from(([127, 0, 0, 1], server.local_addr().unwrap().port()));
+        let mut client = make_endpoint(0).unwrap();
+        client.set_default_client_config(insecure_quic_client_config().unwrap());
+        let connect = client.connect(address, "neloa.local").unwrap();
+        let accept = async { server.accept().await.unwrap().await.unwrap() };
+        let (outgoing, incoming) = tokio::join!(connect, accept);
+        let outgoing = outgoing.unwrap();
+        let (mut offer, mut response) = outgoing.open_bi().await.unwrap();
+        offer.write_u8(1).await.unwrap();
+        let (mut decision, mut request) = incoming.accept_bi().await.unwrap();
+        assert_eq!(request.read_u8().await.unwrap(), 1);
+
+        tokio::time::sleep(Duration::from_secs(32)).await;
+        decision.write_u8(2).await.unwrap();
+        assert_eq!(
+            timeout(CONNECT_TIMEOUT, response.read_u8())
+                .await
+                .unwrap()
+                .unwrap(),
+            2
+        );
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -3204,6 +3267,21 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn write_behind_reports_flush_failure_without_repolling() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("received.part");
+        tokio::fs::write(&path, b"").await.unwrap();
+        // A read-only handle accepts a buffered chunk but fails at flush.
+        let file = File::open(&path).await.unwrap();
+        let pipeline = start_file_write_behind(file);
+        pipeline.chunks.send((0, vec![42])).await.unwrap();
+        let error = pipeline.finish().await.unwrap_err();
+        assert_eq!(error.status, "failed");
+        assert!(error.message.contains("刷新接收文件失败"));
+        tokio::fs::remove_file(path).await.unwrap();
+    }
+
+    #[tokio::test]
     async fn write_behind_pipeline_preserves_size_and_digest() {
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("received.part");
@@ -3216,16 +3294,15 @@ mod tests {
         let expected = (0..(FILE_CHUNK_SIZE * 2 + 23))
             .map(|index| (index % 239) as u8)
             .collect::<Vec<_>>();
-        let mut pipeline = start_file_write_behind(file);
-        let chunks = pipeline.chunks.take().unwrap();
+        let pipeline = start_file_write_behind(file);
+        let chunks = &pipeline.chunks;
         let split = FILE_CHUNK_SIZE;
         chunks.send((0, expected[..split].to_vec())).await.unwrap();
         chunks
             .send((split as u64, expected[split..].to_vec()))
             .await
             .unwrap();
-        drop(chunks);
-        let (written, sha256) = pipeline.task.await.unwrap().unwrap();
+        let (written, sha256) = pipeline.finish().await.unwrap();
         assert_eq!(written, expected.len() as u64);
         assert_eq!(sha256, hex::encode(Sha256::digest(&expected)));
         assert_eq!(tokio::fs::read(path).await.unwrap(), expected);
