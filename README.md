@@ -18,7 +18,7 @@
 </div>
 
 > [!IMPORTANT]
-> 当前稳定版本为 **0.1.13**。macOS 与 Windows 安装包无商业代码签名；iOS 分发的是未签名 IPA，需使用你自己的 Apple 证书和描述文件重签后安装。
+> 当前稳定版本为 **0.1.14**。macOS 与 Windows 安装包无商业代码签名；iOS 分发的是未签名 IPA，需使用你自己的 Apple 证书和描述文件重签后安装。
 
 Neloa 是一款面向个人多设备的**本地优先**文件与纯文本剪贴板传输工具。它不依赖账号系统，也不把文件上传到第三方云盘：局域网内通过 QUIC 直连，跨网络时可接入你自己部署的轻量 WebSocket 中继。无论走哪条路径，配对与应用数据始终由 **Noise XX** 端到端加密保护。
 
@@ -37,24 +37,24 @@ Neloa 是一款面向个人多设备的**本地优先**文件与纯文本剪贴�
 
 | 连接方式 | 适用范围 | 发现与底层传输 | 端到端加密 | 可用状态 |
 | --- | --- | --- | --- | --- |
-| **局域网（LAN）** | 同一局域网内的全部平台 | Bonjour / mDNS + QUIC（UDP 48631） | Noise XX | **0.1.13 稳定版** |
-| **自建中继（Relay）** | 跨网络设备 | 自建 WebSocket（`wss://`）转发密文 | Noise XX | **0.1.13 稳定版** |
-| **点对点 Wi-Fi** | 附近的 Android 设备之间（无需同一局域网） | Wi-Fi Direct + QUIC | Noise XX | 当前源码（未含于 0.1.13） |
-| **蓝牙（BLE）** | 附近的 macOS / iOS 设备之间 | BLE 发现 + 带顺序与背压控制的 GATT 字节流 | Noise XX | 当前源码（未含于 0.1.13） |
+| **局域网（LAN）** | 同一局域网内的全部平台 | Bonjour / mDNS + QUIC（UDP 48631） | Noise XX | **0.1.14 稳定版** |
+| **自建中继（Relay）** | 跨网络设备 | 自建 WebSocket（`wss://`）转发密文 | Noise XX | **0.1.14 稳定版** |
+| **点对点 Wi-Fi** | 附近的 Android 设备之间（无需同一局域网） | Wi-Fi Direct + QUIC | Noise XX | **0.1.14 稳定版** |
+| **蓝牙（BLE）** | 附近的 macOS / iOS 设备之间 | BLE 发现 + 带顺序与背压控制的 GATT 字节流 | Noise XX | **0.1.14 稳定版** |
 
 ## 下载与安装
 
 从 [GitHub Releases 最新版本](https://github.com/kure29/Neloa/releases/latest) 获取安装包（Release 页面同时提供每个文件的 SHA-256 校验值）：
 
-| 平台 | 0.1.13 下载文件 | 说明 |
+| 平台 | 0.1.14 下载文件 | 说明 |
 | --- | --- | --- |
-| macOS | `Neloa_0.1.13_universal.dmg` | Apple Silicon / Intel 通用包，ad-hoc 签名 |
-| Windows | `Neloa_0.1.13_x64-setup.exe` | Windows x64 NSIS 安装程序，无商业签名 |
-| Android 真机 | `Neloa_0.1.13_arm64.apk` | ARM64，使用项目固定密钥签名 |
-| iOS | `Neloa_0.1.13_unsigned.ipa` | 未签名，须使用自己的证书与描述文件重签 |
+| macOS | `Neloa_0.1.14_universal.dmg` | Apple Silicon / Intel 通用包，ad-hoc 签名 |
+| Windows | `Neloa_0.1.14_x64-setup.exe` | Windows x64 NSIS 安装程序，无商业签名 |
+| Android 真机 | `Neloa_0.1.14_arm64.apk` | ARM64，使用项目固定密钥签名 |
+| iOS | `Neloa_0.1.14_unsigned.ipa` | 未签名，须使用自己的证书与描述文件重签 |
 
 > [!NOTE]
-> macOS / iOS 首次启动请允许「本地网络」权限；桌面端防火墙需放行入站连接（mDNS UDP 5353 / QUIC UDP 48631）。当前源码还会请求蓝牙权限，用于发现附近的 Apple 设备并建立用户显式选择的 BLE 连接。
+> macOS / iOS 首次启动请允许「本地网络」权限；桌面端防火墙需放行入站连接（mDNS UDP 5353 / QUIC UDP 48631）。客户端还会请求蓝牙权限，用于发现附近的 Apple 设备并建立用户显式选择的 BLE 连接。
 
 ## 30 秒快速上手
 

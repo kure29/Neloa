@@ -18,7 +18,7 @@
 </div>
 
 > [!IMPORTANT]
-> Current stable release: **0.1.13**. macOS and Windows installers are not commercially code-signed; the iOS IPA is unsigned and must be re-signed with your own Apple certificate and provisioning profile.
+> Current stable release: **0.1.14**. macOS and Windows installers are not commercially code-signed; the iOS IPA is unsigned and must be re-signed with your own Apple certificate and provisioning profile.
 
 Neloa is a **local-first** file and plain-text clipboard transfer app built for your own devices. It requires no account and never uploads your files to a cloud drive: peers connect directly over QUIC on the local network, or through a lightweight WebSocket relay you host yourself. Pairing and application data are protected end to end with **Noise XX** on every route.
 
@@ -37,24 +37,24 @@ Each device requires an explicit route selection stored per peer. Initial pairin
 
 | Route | Scope | Discovery & Transport | E2E Encryption | Availability |
 | --- | --- | --- | --- | --- |
-| **Local network (LAN)** | Any platforms on the same LAN | Bonjour / mDNS + QUIC (UDP 48631) | Noise XX | **0.1.13 stable** |
-| **Self-hosted Relay** | Devices across different networks | Self-hosted WebSocket (`wss://`) | Noise XX | **0.1.13 stable** |
-| **Wi-Fi Direct** | Nearby Android devices (no shared LAN required) | Wi-Fi Direct + QUIC | Noise XX | Current source (post-0.1.13) |
-| **Bluetooth (BLE)** | Nearby macOS / iOS devices | BLE discovery + ordered, backpressured GATT stream | Noise XX | Current source (post-0.1.13) |
+| **Local network (LAN)** | Any platforms on the same LAN | Bonjour / mDNS + QUIC (UDP 48631) | Noise XX | **0.1.14 stable** |
+| **Self-hosted Relay** | Devices across different networks | Self-hosted WebSocket (`wss://`) | Noise XX | **0.1.14 stable** |
+| **Wi-Fi Direct** | Nearby Android devices (no shared LAN required) | Wi-Fi Direct + QUIC | Noise XX | **0.1.14 stable** |
+| **Bluetooth (BLE)** | Nearby macOS / iOS devices | BLE discovery + ordered, backpressured GATT stream | Noise XX | **0.1.14 stable** |
 
 ## Download & Install
 
 Grab prebuilt packages from the [latest GitHub Release](https://github.com/kure29/Neloa/releases/latest) (each release lists SHA-256 checksums for every artifact):
 
-| Platform | 0.1.13 Artifact | Notes |
+| Platform | 0.1.14 Artifact | Notes |
 | --- | --- | --- |
-| macOS | `Neloa_0.1.13_universal.dmg` | Apple Silicon & Intel universal build, ad-hoc signed |
-| Windows | `Neloa_0.1.13_x64-setup.exe` | Windows x64 NSIS installer, not commercially signed |
-| Android | `Neloa_0.1.13_arm64.apk` | ARM64, signed with the project's fixed release key |
-| iOS | `Neloa_0.1.13_unsigned.ipa` | Unsigned; must be re-signed with your own certificate and profile |
+| macOS | `Neloa_0.1.14_universal.dmg` | Apple Silicon & Intel universal build, ad-hoc signed |
+| Windows | `Neloa_0.1.14_x64-setup.exe` | Windows x64 NSIS installer, not commercially signed |
+| Android | `Neloa_0.1.14_arm64.apk` | ARM64, signed with the project's fixed release key |
+| iOS | `Neloa_0.1.14_unsigned.ipa` | Unsigned; must be re-signed with your own certificate and profile |
 
 > [!NOTE]
-> Allow **Local Network** access on macOS and iOS on first launch, and allow inbound connections through your desktop firewall (mDNS UDP 5353 / QUIC UDP 48631). The current source tree also requests Bluetooth permission on Apple platforms for nearby BLE discovery and explicit BLE transport.
+> Allow **Local Network** access on macOS and iOS on first launch, and allow inbound connections through your desktop firewall (mDNS UDP 5353 / QUIC UDP 48631). Neloa also requests Bluetooth permission on Apple platforms for nearby BLE discovery and explicit BLE transport.
 
 ## Quick Start (30 seconds)
 
