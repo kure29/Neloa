@@ -42,3 +42,13 @@ Installers are produced by `.github/workflows/build-installers.yml`, triggered m
 
 - [Windows installer](/en/build/windows) — build the NSIS installer with GitHub Actions or on Windows itself.
 - [Android and iOS](/en/build/mobile) — signing setup, device builds, and device acceptance order.
+
+## Compare transfer throughput
+
+Check out each revision on the same computer, close other CPU and network intensive apps, and run the following command from the repository root.
+
+```sh
+cargo test --manifest-path src-tauri/Cargo.toml --release --lib lan_throughput_loopback -- --nocapture
+```
+
+The test opens a QUIC loopback connection and discards one warmup. It then measures seven 12 MiB transfers with fresh Noise sessions through receipt of the acknowledgement. Compare medians and watch the range for variability. Timing excludes setup, handshakes, disk I/O and whole-file hashing. Actual LAN throughput also depends on signal quality and the remote device. Debug builds run a single sample to check the protocol.
