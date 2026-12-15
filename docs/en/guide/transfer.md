@@ -25,7 +25,7 @@ The transfer only starts once you choose Accept and save. Choosing Reject ends t
 
 ## Where files land
 
-An incoming file is first written to a temporary file and only published to the `Neloa` folder inside your system Downloads folder **after verification passes**. Publication never overwrites an existing file — a name collision produces another name instead.
+An incoming file is first written to a temporary file and only published to the folder shown in the offer **after verification passes**. Change or reset the desktop destination in Settings. If the selected directory is missing, the transfer fails. The default is the `Neloa` folder under Downloads or the app’s Documents folder on iOS. Publication never overwrites an existing file — a name collision produces another name instead.
 
 If a transfer is interrupted, cancelled, or rejected, its temporary file is removed, so a half-written file never stays on disk.
 

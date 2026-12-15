@@ -38,6 +38,7 @@ mod model;
 mod network;
 mod packet_stream;
 mod peer_to_peer;
+mod receive_directory;
 mod relay_client;
 mod relay_settings;
 mod storage;
@@ -1544,6 +1545,7 @@ pub fn run() {
             cancel_file_transfer,
             revoke_trusted_device,
             inspect_file,
+            receive_directory::receive_directory,
             window_action,
         ])
         .build(tauri::generate_context!())

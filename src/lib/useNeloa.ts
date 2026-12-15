@@ -166,9 +166,10 @@ export function useNeloa() {
   const decideBatchItem = useCallback((offer: FileOffer) => {
     const batch = offer.batch;
     if (!batch) return false;
-    const decision = decisions.current.get(batch.id);
+    const key = JSON.stringify([batch.id, offer.destination]);
+    const decision = decisions.current.get(key);
     if (!decision || decision.expires <= Date.now() || !decision.remaining.delete(batch.index)) return false;
-    if (!decision.remaining.size) decisions.current.delete(batch.id);
+    if (!decision.remaining.size) decisions.current.delete(key);
     void decideFileOffer(offer.transferId, decision.accepted).catch(error => showToast(errorMessage(error), "warn"));
     return true;
   }, [showToast]);
@@ -661,10 +662,10 @@ export function useNeloa() {
         if (value.expires <= now) decisions.current.delete(key);
       }
       if (decisions.current.size >= 64) decisions.current.clear();
-      decisions.current.set(id, {
+      decisions.current.set(JSON.stringify([id, offer.destination]), {
         accepted, expires: now + 30 * 60_000, remaining: new Set(files.map((_, i) => i)),
       });
-      const handled = new Set(fileOffers.filter(item => item.batch?.id === id && decideBatchItem(item))
+      const handled = new Set(fileOffers.filter(item => item.batch?.id === id && item.destination === offer.destination && decideBatchItem(item))
         .map(item => item.transferId));
       setFileOffers(current => current.filter(item => !handled.has(item.transferId)));
       return;

@@ -2062,3 +2062,8 @@ small.tone-warn {
 .batch-files > div > span:last-child {
   flex: none;
 }
+
+.receive-path {
+  overflow-wrap: anywhere;
+  white-space: normal;
+}
