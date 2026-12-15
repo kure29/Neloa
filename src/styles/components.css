@@ -1791,6 +1791,27 @@ small.tone-warn {
   font-weight: 500;
 }
 
+.sheet-pairing {
+  max-height: 90dvh;
+  overflow-y: auto;
+}
+
+.pair-qr {
+  display: grid;
+  gap: var(--s2);
+  justify-items: center;
+  text-align: center;
+  font-size: var(--text-small);
+  color: var(--ink-2);
+}
+
+.pair-qr > div {
+  display: flex;
+  justify-content: center;
+  flex-wrap: wrap;
+  gap: var(--s2);
+}
+
 .sas-code {
   display: flex;
   align-items: center;

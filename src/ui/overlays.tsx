@@ -1,4 +1,7 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
+import { QRCodeSVG } from "qrcode.react";
+import type { PairingRequest } from "../types";
+import { matchesPairingQr, pairingQr, readPairingQr } from "../lib/pairingQr";
 
 import { formatBytes, transferEta, transferPercent, transferStageLabel } from "../lib/format";
 import type { NeloaState, ToastTone } from "../lib/useNeloa";
@@ -13,7 +16,28 @@ import { Button, IconButton, Sheet, cx, useShell } from "./kit";
 export function PairingSheet({ app }: { app: NeloaState }) {
   const request = app.pairing;
   if (!request) return null;
+  return <PairingConfirmation key={request.sessionId} app={app} request={request} />;
+}
+
+function PairingConfirmation({ app, request }: { app: NeloaState; request: PairingRequest }) {
   const busy = app.busyAction === "pair";
+  const [showQr, setShowQr] = useState(false);
+  const [reading, setReading] = useState(false);
+  const [result, setResult] = useState<"match" | "mismatch" | "unreadable" | null>(null);
+  const picker = useRef<HTMLInputElement>(null);
+
+  async function checkPhoto(file: File) {
+    setReading(true);
+    try {
+      const data = await readPairingQr(file);
+      if (!data) throw new Error("未找到二维码");
+      setResult(matchesPairingQr(request, data) ? "match" : "mismatch");
+    } catch {
+      setResult(previous => previous === "mismatch" ? previous : "unreadable");
+    } finally {
+      setReading(false);
+    }
+  }
 
   return (
     <Sheet labelledBy="pairing-title" className="sheet-pairing">
@@ -32,6 +56,30 @@ export function PairingSheet({ app }: { app: NeloaState }) {
         <span>{request.code.slice(3, 6)}</span>
       </div>
 
+      <div className="pair-qr">
+        <div>
+          <Button size="sm" aria-expanded={showQr} onClick={() => setShowQr(!showQr)}>
+            {showQr ? "收起二维码" : "显示二维码"}
+          </Button>
+          <Button size="sm" disabled={busy || reading} onClick={() => picker.current?.click()}>
+            {reading ? "识别中…" : "读取对方二维码"}
+          </Button>
+          <input hidden type="file" accept="image/*" ref={picker} onChange={event => {
+            const file = event.target.files?.[0];
+            event.target.value = "";
+            if (file) void checkPhoto(file);
+          }} />
+        </div>
+        {showQr && <QRCodeSVG value={pairingQr(request)} level="M" marginSize={4} size={180}
+          title="本次配对二维码，请用对方设备拍照核对" />}
+        <p role="status" className={result === "mismatch" ? "setting-field-error" : undefined}>
+          {result === "match" ? "对方二维码与本次配对一致。请在两台设备上分别确认。"
+            : result === "mismatch" ? "二维码与对方本次配对不符，请拒绝配对或重新拍摄。"
+            : result === "unreadable" ? "无法识别，请选择清晰的二维码照片，或手动核对数字。"
+            : "可拍照或选择对方的二维码图片，在本机核对。"}
+        </p>
+      </div>
+
       <div className="sheet-detail">
         <span>对端密钥指纹</span>
         <code className="selectable">{request.peer.fingerprint}</code>
@@ -41,7 +89,7 @@ export function PairingSheet({ app }: { app: NeloaState }) {
         <Button disabled={busy} onClick={() => void app.submitPairing(false)}>
           数字不同
         </Button>
-        <Button variant="primary" disabled={busy} onClick={() => void app.submitPairing(true)}>
+        <Button variant="primary" disabled={busy || reading || result === "mismatch"} onClick={() => void app.submitPairing(true)}>
           {busy ? "正在确认…" : "一致，建立信任"}
         </Button>
       </div>
