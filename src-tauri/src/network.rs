@@ -29,7 +29,10 @@ use snow::{params::NoiseParams, Builder, TransportState};
 use tauri::{AppHandle, Emitter, Manager};
 use tokio::{
     fs::{File, OpenOptions},
-    io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader, BufWriter, ReadBuf},
+    io::{
+        AsyncRead, AsyncReadExt, AsyncSeekExt, AsyncWrite, AsyncWriteExt, BufReader, BufWriter,
+        ReadBuf,
+    },
     sync::{mpsc, oneshot, watch, OwnedSemaphorePermit, Semaphore},
     time::timeout,
 };
@@ -54,7 +57,7 @@ use crate::{
     },
     relay_settings::RelayDirective,
     trust::TrustStore,
-    unix_millis,
+    unix_millis, PreparedTransferSource, TransferSource,
 };
 
 const NOISE_PATTERN: &str = "Noise_XX_25519_ChaChaPoly_BLAKE2s";
@@ -290,7 +293,6 @@ struct IncomingContext {
     pending_pairing: PendingConfirmations,
 }
 
-#[derive(Clone)]
 struct TransferInfo {
     id: String,
     peer_id: String,
@@ -298,8 +300,6 @@ struct TransferInfo {
     name: String,
     size: u64,
     direction: String,
-    path: Option<PathBuf>,
-    cleanup_source: bool,
 }
 
 struct ReadAheadFile {
@@ -362,10 +362,7 @@ enum NetworkCommand {
     },
     SendFile {
         peer: PeerDevice,
-        path: PathBuf,
-        name: String,
-        size: u64,
-        cleanup_source: bool,
+        prepared: PreparedTransferSource,
         transfer_id: String,
     },
     DecideFileOffer {
@@ -566,19 +563,13 @@ impl NetworkHandle {
     pub(crate) fn start_file_transfer(
         &self,
         peer: PeerDevice,
-        path: PathBuf,
-        name: String,
-        size: u64,
-        cleanup_source: bool,
+        prepared: PreparedTransferSource,
     ) -> Result<String, String> {
         let transfer_id = Uuid::new_v4().to_string();
         self.sender
             .send(NetworkCommand::SendFile {
                 peer,
-                path,
-                name,
-                size,
-                cleanup_source,
+                prepared,
                 transfer_id: transfer_id.clone(),
             })
             .map_err(|_| "加密网络服务未运行".to_string())?;
@@ -834,10 +825,7 @@ async fn run_network(runtime: NetworkRuntime) -> Result<(), String> {
                     }
                     NetworkCommand::SendFile {
                         peer,
-                        path,
-                        name,
-                        size,
-                        cleanup_source,
+                        prepared,
                         transfer_id,
                     } => {
                         let file_connector = connector.clone();
@@ -855,11 +843,9 @@ async fn run_network(runtime: NetworkRuntime) -> Result<(), String> {
                             id: transfer_id.clone(),
                             peer_id: peer.id.clone(),
                             peer_name: peer.name.clone(),
-                            name,
-                            size,
+                            name: prepared.name,
+                            size: prepared.size,
                             direction: "sent".into(),
-                            path: Some(path),
-                            cleanup_source,
                         };
                         let target = FileSendTarget {
                             peers: Arc::clone(&peers),
@@ -870,7 +856,7 @@ async fn run_network(runtime: NetworkRuntime) -> Result<(), String> {
                             emit_transfer_progress(&app, &info, "queued", 0, Instant::now());
                         }
                         tokio::spawn(run_outgoing_file_transfer(
-                            file_connector, context, target, info, cancel, slot,
+                            file_connector, context, target, info, prepared.source, cancel, slot,
                         ));
                     }
                     NetworkCommand::DecideFileOffer { transfer_id, accepted, response } => {
@@ -1472,22 +1458,12 @@ async fn run_outgoing_file_transfer(
     context: FileTransferContext,
     target: FileSendTarget,
     info: TransferInfo,
+    source: TransferSource,
     cancel: TransferCancellation,
     slot: impl Future<Output = Result<OwnedSemaphorePermit, TransferFailure>>,
 ) {
     let transfer_id = info.id.clone();
-    let Some(path) = info.path.clone() else {
-        emit_transfer_result(
-            &context.app,
-            &info,
-            "failed",
-            "待发送文件路径无效",
-            None,
-            None,
-        );
-        context.active_transfers.lock().remove(&transfer_id);
-        return;
-    };
+    let path = source.local_path();
     // Dropping this future drops the entire session. Never reuse a Noise stream
     // after interrupting a partially written encrypted frame.
     let outcome = cancel_transfer_operation(&cancel, async {
@@ -1495,7 +1471,7 @@ async fn run_outgoing_file_transfer(
         ensure_not_cancelled(&cancel)?;
         let (peer, trusted) = target.resolve(&info.peer_id, &context.trust)?;
         emit_transfer_progress(&context.app, &info, "connecting", 0, Instant::now());
-        outgoing_file_transfer(connector, &context, &peer, &trusted, &path, &info, &cancel).await
+        outgoing_file_transfer(connector, &context, &peer, &trusted, source, &info, &cancel).await
     })
     .await;
     context.active_transfers.lock().remove(&transfer_id);
@@ -1505,7 +1481,10 @@ async fn run_outgoing_file_transfer(
             let _ = context.app.emit("network-error", error);
         }
     }
-    let result_path = (!info.cleanup_source).then(|| path.clone());
+    #[cfg(target_os = "ios")]
+    let result_path = None;
+    #[cfg(not(target_os = "ios"))]
+    let result_path = path;
 
     match outcome {
         Ok(sha256) => emit_transfer_result(
@@ -1513,7 +1492,7 @@ async fn run_outgoing_file_transfer(
             &info,
             "completed",
             "文件已加密发送并由对端校验",
-            result_path.clone(),
+            result_path,
             Some(sha256),
         ),
         Err(failure) => emit_transfer_result(
@@ -1525,8 +1504,9 @@ async fn run_outgoing_file_transfer(
             None,
         ),
     }
-    if info.cleanup_source {
-        let _ = tokio::fs::remove_file(&path).await;
+    #[cfg(target_os = "ios")]
+    if let Some(path) = path {
+        let _ = tokio::fs::remove_file(path).await;
     }
 }
 
@@ -1535,7 +1515,7 @@ async fn outgoing_file_transfer(
     context: &FileTransferContext,
     peer: &PeerDevice,
     trusted: &TrustedDevice,
-    path: &Path,
+    source: TransferSource,
     info: &TransferInfo,
     cancel: &TransferCancellation,
 ) -> Result<String, TransferFailure> {
@@ -1571,11 +1551,17 @@ async fn outgoing_file_transfer(
         .capabilities
         .iter()
         .any(|capability| capability == "streaming-file-hash");
+    let mut source = open_transfer_source(source).await?;
     let offered_sha256 = if streams_hash {
         None
     } else {
         emit_transfer_progress(&context.app, info, "hashing", 0, Instant::now());
-        Some(hash_file(&context.app, info, path, cancel).await?)
+        Some(
+            hash_file(&mut source, info.size, cancel, |bytes, started| {
+                emit_transfer_progress(&context.app, info, "hashing", bytes, started);
+            })
+            .await?,
+        )
     };
     ensure_not_cancelled(cancel)?;
 
@@ -1620,7 +1606,7 @@ async fn outgoing_file_transfer(
         _ => return Err(TransferFailure::failed("对端返回了错误的文件接收响应")),
     }
 
-    let mut file = start_file_read_ahead(path.to_path_buf(), info.size, cancel.clone()).await?;
+    let mut file = start_file_read_ahead(source, info.size, cancel.clone());
     let mut chunk_buffers = ChunkWriteBuffers::new();
     let mut transferred = 0_u64;
     let mut send_hash = Sha256::new();
@@ -1751,8 +1737,6 @@ async fn handle_incoming_file_transfer(
         name: name.clone(),
         size,
         direction: "received".into(),
-        path: None,
-        cleanup_source: false,
     };
     let (cancel_sender, cancel) = watch::channel(false);
     {
@@ -1879,14 +1863,21 @@ async fn finalize_received_file(
     (path, message, sha256)
 }
 
-async fn start_file_read_ahead(
-    path: PathBuf,
+async fn open_transfer_source(source: TransferSource) -> Result<File, TransferFailure> {
+    match source {
+        TransferSource::Path(path) => File::open(path)
+            .await
+            .map_err(|error| TransferFailure::failed(format!("无法打开待发送文件：{error}"))),
+        #[cfg(any(target_os = "android", test))]
+        TransferSource::Opened(file) => Ok(File::from_std(file)),
+    }
+}
+
+fn start_file_read_ahead(
+    source: File,
     expected_size: u64,
     cancel: TransferCancellation,
-) -> Result<ReadAheadFile, TransferFailure> {
-    let source = File::open(&path)
-        .await
-        .map_err(|error| TransferFailure::failed(format!("无法打开待发送文件：{error}")))?;
+) -> ReadAheadFile {
     let (chunk_sender, chunks) = mpsc::channel(FILE_PIPELINE_DEPTH);
     let (recycled, mut recycled_buffers) = mpsc::channel(FILE_PIPELINE_DEPTH);
 
@@ -1932,7 +1923,7 @@ async fn start_file_read_ahead(
         }
     });
 
-    Ok(ReadAheadFile { chunks, recycled })
+    ReadAheadFile { chunks, recycled }
 }
 
 fn start_file_write_behind(file: File) -> WriteBehindFile {
@@ -2105,15 +2096,12 @@ async fn receive_file_payload(
 }
 
 async fn hash_file(
-    app: &AppHandle,
-    info: &TransferInfo,
-    path: &Path,
+    source: &mut File,
+    expected_size: u64,
     cancel: &TransferCancellation,
+    mut progress: impl FnMut(u64, Instant),
 ) -> Result<String, TransferFailure> {
-    let file = File::open(path)
-        .await
-        .map_err(|error| TransferFailure::failed(format!("无法打开待发送文件：{error}")))?;
-    let mut file = BufReader::with_capacity(FILE_IO_BUFFER_SIZE, file);
+    let mut file = BufReader::with_capacity(FILE_IO_BUFFER_SIZE, source);
     let mut hasher = Sha256::new();
     let mut buffer = vec![0_u8; 256 * 1024];
     let mut processed = 0_u64;
@@ -2130,19 +2118,22 @@ async fn hash_file(
         }
         hasher.update(&buffer[..read]);
         processed += read as u64;
-        if processed > info.size {
+        if processed > expected_size {
             return Err(TransferFailure::failed("文件大小已变化，请重新选择"));
         }
-        if should_emit_progress(&mut last_progress, processed == info.size) {
-            emit_transfer_progress(app, info, "hashing", processed, started);
+        if should_emit_progress(&mut last_progress, processed == expected_size) {
+            progress(processed, started);
         }
     }
-    if processed != info.size {
+    if processed != expected_size {
         return Err(TransferFailure::failed("文件大小已变化，请重新选择"));
     }
-    if info.size == 0 {
-        emit_transfer_progress(app, info, "hashing", 0, started);
+    if expected_size == 0 {
+        progress(0, started);
     }
+    file.rewind()
+        .await
+        .map_err(|error| TransferFailure::failed(format!("无法重新读取待发送文件：{error}")))?;
     Ok(hex::encode(hasher.finalize()))
 }
 
@@ -3445,6 +3436,31 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn legacy_hash_rewinds_the_open_descriptor_for_read_ahead() {
+        use std::io::{Seek, Write};
+
+        let expected = vec![0x5a; FILE_IO_BUFFER_SIZE + 17];
+        let mut file = tempfile::tempfile().unwrap();
+        file.write_all(&expected).unwrap();
+        file.rewind().unwrap();
+        let source = TransferSource::Opened(file);
+        assert!(source.local_path().is_none());
+        let mut file = open_transfer_source(source).await.unwrap();
+        let (_sender, cancel) = watch::channel(false);
+        let size = expected.len() as u64;
+        let digest = hash_file(&mut file, size, &cancel, |_, _| {})
+            .await
+            .unwrap();
+        assert_eq!(digest, hex::encode(Sha256::digest(&expected)));
+        let mut pipeline = start_file_read_ahead(file, size, cancel);
+        let mut actual = Vec::new();
+        while let Some(chunk) = pipeline.chunks.recv().await {
+            actual.extend_from_slice(&chunk.unwrap());
+        }
+        assert_eq!(actual, expected);
+    }
+
+    #[tokio::test]
     async fn read_ahead_pipeline_preserves_file_bytes() {
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("source.bin");
@@ -3453,9 +3469,10 @@ mod tests {
             .collect::<Vec<_>>();
         tokio::fs::write(&path, &expected).await.unwrap();
         let (_cancel_sender, cancel) = watch::channel(false);
-        let mut pipeline = start_file_read_ahead(path, expected.len() as u64, cancel)
+        let file = open_transfer_source(TransferSource::Path(path))
             .await
             .unwrap();
+        let mut pipeline = start_file_read_ahead(file, expected.len() as u64, cancel);
         let mut actual = Vec::new();
         while let Some(chunk) = pipeline.chunks.recv().await {
             let chunk = chunk.unwrap();
