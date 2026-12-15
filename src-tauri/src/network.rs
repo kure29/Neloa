@@ -59,6 +59,7 @@ const NOISE_PATTERN: &str = "Noise_XX_25519_ChaChaPoly_BLAKE2s";
 const FRAME_LIMIT: usize = 64 * 1024;
 const TEXT_LIMIT: usize = 4096;
 const FILE_CHUNK_SIZE: usize = 48 * 1024;
+const CHUNK_HEADER_SIZE: usize = 1 + size_of::<u64>();
 const FILE_IO_BUFFER_SIZE: usize = 1024 * 1024;
 const FILE_PIPELINE_DEPTH: usize = 16;
 const LAN_STREAM_WINDOW: u32 = 8 * 1024 * 1024;
@@ -303,6 +304,7 @@ struct ReadAheadFile {
 }
 
 struct WriteBehindFile {
+    // Each queued buffer owns a complete decrypted frame, including its header.
     chunks: mpsc::Sender<(u64, Vec<u8>)>,
     recycled: mpsc::Receiver<Vec<u8>>,
     task: tokio::task::JoinHandle<Result<(u64, String), TransferFailure>>,
@@ -1876,11 +1878,14 @@ fn start_file_write_behind(file: File) -> WriteBehindFile {
             if offset != written {
                 return Err(TransferFailure::failed("文件写入队列偏移无效"));
             }
-            file.write_all(&bytes)
+            let data = bytes
+                .get(CHUNK_HEADER_SIZE..)
+                .ok_or_else(|| TransferFailure::failed("文件写入队列分块头无效"))?;
+            file.write_all(data)
                 .await
                 .map_err(|error| TransferFailure::failed(format!("写入临时文件失败：{error}")))?;
-            hasher.update(&bytes);
-            written += bytes.len() as u64;
+            hasher.update(data);
+            written += data.len() as u64;
             let _ = recycled_sender.try_send(bytes);
         }
         file.flush()
@@ -1979,17 +1984,13 @@ async fn receive_file_payload(
                     let file = writer
                         .as_mut()
                         .ok_or_else(|| TransferFailure::failed("文件写入队列已关闭"))?;
-                    let mut owned = file
-                        .recycled
-                        .try_recv()
-                        .unwrap_or_else(|_| Vec::with_capacity(FILE_CHUNK_SIZE));
-                    owned.clear();
-                    owned.extend_from_slice(bytes);
+                    let length = bytes.len();
+                    let owned = record_buffers.take_chunk(length, file.recycled.try_recv().ok());
                     file.chunks
                         .send((offset, owned))
                         .await
                         .map_err(|_| TransferFailure::failed("文件写入任务意外结束"))?;
-                    transferred += bytes.len() as u64;
+                    transferred += length as u64;
                     if should_emit_progress(&mut last_progress, transferred == info.size) {
                         emit_transfer_progress(app, info, "transferring", transferred, started);
                     }
@@ -2400,6 +2401,14 @@ struct SecureRecordBuffers {
 }
 
 impl SecureRecordBuffers {
+    // The decrypt buffer can be larger than the authenticated plaintext, e.g.
+    // after a full chunk followed by a short final chunk. Never queue its tail.
+    fn take_chunk(&mut self, length: usize, recycled: Option<Vec<u8>>) -> Vec<u8> {
+        let mut frame = std::mem::replace(&mut self.payload, recycled.unwrap_or_default());
+        frame.truncate(CHUNK_HEADER_SIZE + length);
+        frame
+    }
+
     fn new() -> Self {
         Self {
             encrypted: Vec::with_capacity(FILE_CHUNK_SIZE + 9 + 64),
@@ -2674,17 +2683,17 @@ async fn read_secure_record_buffered<'a>(
 
 fn decode_secure_payload(payload: &[u8]) -> Result<BorrowedSecureRecord<'_>, String> {
     if payload.first() == Some(&0) {
-        if payload.len() < 9 {
+        if payload.len() < CHUNK_HEADER_SIZE {
             return Err("加密文件分块头部不完整".to_string());
         }
         let offset = u64::from_be_bytes(
-            payload[1..9]
+            payload[1..CHUNK_HEADER_SIZE]
                 .try_into()
                 .map_err(|_| "文件分块偏移无效".to_string())?,
         );
         Ok(BorrowedSecureRecord::FileChunk {
             offset,
-            bytes: &payload[9..],
+            bytes: &payload[CHUNK_HEADER_SIZE..],
         })
     } else {
         serde_json::from_slice(payload)
@@ -3266,6 +3275,33 @@ mod tests {
         assert_eq!(actual, expected);
     }
 
+    fn frame(data: &[u8]) -> Vec<u8> {
+        let mut storage = vec![0; CHUNK_HEADER_SIZE];
+        storage.extend_from_slice(data);
+        storage
+    }
+
+    #[tokio::test]
+    async fn short_frame_moves_without_copy_or_stale_tail() {
+        let mut buffers = SecureRecordBuffers::new();
+        buffers.payload[CHUNK_HEADER_SIZE..].fill(0x55);
+        buffers.payload[CHUNK_HEADER_SIZE] = 42;
+        let address = buffers.payload.as_ptr() as usize;
+        let spare = vec![0; FILE_CHUNK_SIZE];
+        let spare_address = spare.as_ptr() as usize;
+        let owned = buffers.take_chunk(1, Some(spare));
+        assert_eq!(owned.as_ptr() as usize, address);
+        assert_eq!(buffers.payload.as_ptr() as usize, spare_address);
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("last");
+        let mut pipeline = start_file_write_behind(File::create(&path).await.unwrap());
+        pipeline.chunks.send((0, owned)).await.unwrap();
+        let recycled = pipeline.recycled.recv().await.unwrap();
+        assert_eq!(recycled.as_ptr() as usize, address);
+        assert_eq!(pipeline.finish().await.unwrap().0, 1);
+        assert_eq!(tokio::fs::read(path).await.unwrap(), [42]);
+    }
+
     #[tokio::test]
     async fn write_behind_reports_flush_failure_without_repolling() {
         let directory = tempfile::tempdir().unwrap();
@@ -3274,7 +3310,7 @@ mod tests {
         // A read-only handle accepts a buffered chunk but fails at flush.
         let file = File::open(&path).await.unwrap();
         let pipeline = start_file_write_behind(file);
-        pipeline.chunks.send((0, vec![42])).await.unwrap();
+        pipeline.chunks.send((0, frame(&[42]))).await.unwrap();
         let error = pipeline.finish().await.unwrap_err();
         assert_eq!(error.status, "failed");
         assert!(error.message.contains("刷新接收文件失败"));
@@ -3297,9 +3333,9 @@ mod tests {
         let pipeline = start_file_write_behind(file);
         let chunks = &pipeline.chunks;
         let split = FILE_CHUNK_SIZE;
-        chunks.send((0, expected[..split].to_vec())).await.unwrap();
+        chunks.send((0, frame(&expected[..split]))).await.unwrap();
         chunks
-            .send((split as u64, expected[split..].to_vec()))
+            .send((split as u64, frame(&expected[split..])))
             .await
             .unwrap();
         let (written, sha256) = pipeline.finish().await.unwrap();
