@@ -132,3 +132,48 @@ test('send response does not resurrect an already failed transfer', async () => 
   assert.equal(current.transfers.length, 0);
   assert.equal(current.history[0].status, 'failed');
 });
+
+test('queued sends remain cancellable and active transfers stay above the queue', async () => {
+  const app = mountApp();
+  const progress = (id, stage) => app.emit('onFileTransferProgress', {
+    ...offer(id), direction: 'sent', stage, transferred: 0, bytesPerSecond: 0,
+  });
+  progress('A', 'queued');
+  progress('B', 'queued');
+  progress('C', 'transferring');
+  const order = () => Array.from(app.render().transfers, item => item.transferId);
+  assert.deepEqual(order(), ['C', 'A', 'B']);
+
+  app.bridge.cancelFileTransfer = async id => {
+    assert.equal(id, 'A');
+    app.emit('onFileTransferResult', result('cancelled', 'sent'));
+    return true;
+  };
+  await app.render().cancelTransfer('A');
+  assert.deepEqual(order(), ['C', 'B']);
+  assert.equal(app.render().history[0].status, 'cancelled');
+  progress('B', 'connecting');
+  progress('B', 'waiting');
+  assert.equal(app.render().transfers.find(item => item.transferId === 'B').stage, 'waiting');
+  assert.equal(app.render().transfers.length, 2);
+});
+
+for (const accepted of [true, false]) {
+  test(`batch decision ${accepted} covers queued members once and leaves unrelated offers alone`, async () => {
+    const app = mountApp();
+    const decisions = [];
+    app.bridge.decideFileOffer = async (id, value) => { decisions.push([id, value]); };
+    const files = ['A','B','C'].map(id => ({name: id + '.txt', size: 1}));
+    const send = (id, index, key = 'bound-manifest') => app.emit('onFileOffer', {
+      ...offer(id), batch: {id: key, files, index},
+    });
+    send('B', 1);
+    send('A', 0);
+    send('X', 0, 'another-sender');
+    await app.render().submitFileOffer(accepted);
+    send('C', 2);
+    send('duplicate', 2);
+    assert.deepEqual(decisions, [['B', accepted], ['A', accepted], ['C', accepted]]);
+    assert.deepEqual(Array.from(app.render().fileOffers, item => item.transferId), ['X','duplicate']);
+  });
+}

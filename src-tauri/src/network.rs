@@ -1,3 +1,5 @@
+mod speed;
+
 use std::{
     collections::HashMap,
     future::Future,
@@ -11,7 +13,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use futures_util::{stream::FuturesUnordered, StreamExt};
+use futures_util::{stream::FuturesUnordered, FutureExt, StreamExt};
 use parking_lot::{Mutex, RwLock};
 use quinn::{
     crypto::rustls::QuicClientConfig, ClientConfig, Endpoint, RecvStream, SendStream,
@@ -27,20 +29,28 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use snow::{params::NoiseParams, Builder, TransportState};
 use tauri::{AppHandle, Emitter, Manager};
+
+pub(crate) mod pause;
+mod resume;
 use tokio::{
-    fs::{File, OpenOptions},
-    io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader, BufWriter, ReadBuf},
-    sync::{mpsc, oneshot, watch},
+    fs::File,
+    io::{
+        AsyncRead, AsyncReadExt, AsyncSeekExt, AsyncWrite, AsyncWriteExt, BufReader, BufWriter,
+        ReadBuf,
+    },
+    sync::{mpsc, oneshot, watch, OwnedSemaphorePermit, Semaphore},
     time::timeout,
 };
 use uuid::Uuid;
+
+mod lan_pool;
 
 use crate::{
     bluetooth::{BluetoothHandle, IncomingBluetoothLink},
     clipboard::{validate_clipboard_text, ClipboardService},
     identity::{fingerprint, NoiseIdentity},
     model::{
-        local_capabilities, ClipboardSyncEvent, FileOfferEvent, FileTransferProgress,
+        local_capabilities, ClipboardSyncEvent, FileBatch, FileOfferEvent, FileTransferProgress,
         FileTransferResult, LocalDevice, NetworkStatus, PairingPeer, PairingRequest, PairingResult,
         PeerDevice, TestMessageEvent, TransportPreference, TrustedDevice, MIN_PROTOCOL_VERSION,
         PROTOCOL_VERSION,
@@ -52,15 +62,17 @@ use crate::{
     },
     relay_settings::RelayDirective,
     trust::TrustStore,
-    unix_millis,
+    unix_millis, PreparedTransferSource, TransferSource,
 };
 
 const NOISE_PATTERN: &str = "Noise_XX_25519_ChaChaPoly_BLAKE2s";
 const FRAME_LIMIT: usize = 64 * 1024;
 const TEXT_LIMIT: usize = 4096;
 const FILE_CHUNK_SIZE: usize = 48 * 1024;
+const CHUNK_HEADER_SIZE: usize = 1 + size_of::<u64>();
 const FILE_IO_BUFFER_SIZE: usize = 1024 * 1024;
 const FILE_PIPELINE_DEPTH: usize = 16;
+const MAX_OUTGOING_FILES: usize = if cfg!(mobile) { 1 } else { 2 };
 const LAN_STREAM_WINDOW: u32 = 8 * 1024 * 1024;
 const LAN_SEND_WINDOW: u64 = 16 * 1024 * 1024;
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
@@ -139,6 +151,7 @@ impl AsyncRead for SessionReceive {
 struct TransportConnector {
     bluetooth: BluetoothHandle,
     quic: Endpoint,
+    files: lan_pool::Pool,
     relay: RelayClientHandle,
     peer_to_peer: PeerToPeerHandle,
 }
@@ -285,16 +298,14 @@ struct IncomingContext {
     pending_pairing: PendingConfirmations,
 }
 
-#[derive(Clone)]
 struct TransferInfo {
+    batch: Option<FileBatch>,
     id: String,
     peer_id: String,
     peer_name: String,
     name: String,
     size: u64,
     direction: String,
-    path: Option<PathBuf>,
-    cleanup_source: bool,
 }
 
 struct ReadAheadFile {
@@ -303,7 +314,8 @@ struct ReadAheadFile {
 }
 
 struct WriteBehindFile {
-    chunks: Option<mpsc::Sender<(u64, Vec<u8>)>>,
+    // Each queued buffer owns a complete decrypted frame, including its header.
+    chunks: mpsc::Sender<(u64, Vec<u8>)>,
     recycled: mpsc::Receiver<Vec<u8>>,
     task: tokio::task::JoinHandle<Result<(u64, String), TransferFailure>>,
 }
@@ -349,6 +361,10 @@ enum NetworkCommand {
         accepted: bool,
         response: oneshot::Sender<Result<(), String>>,
     },
+    MeasureLan {
+        peer: PeerDevice,
+        response: oneshot::Sender<Result<u64, String>>,
+    },
     SendTestMessage {
         peer: PeerDevice,
         text: String,
@@ -356,10 +372,7 @@ enum NetworkCommand {
     },
     SendFile {
         peer: PeerDevice,
-        path: PathBuf,
-        name: String,
-        size: u64,
-        cleanup_source: bool,
+        prepared: PreparedTransferSource,
         transfer_id: String,
     },
     DecideFileOffer {
@@ -539,6 +552,14 @@ impl NetworkHandle {
         result.await.map_err(|_| "无法提交配对确认".to_string())?
     }
 
+    pub(crate) async fn measure_lan(&self, peer: PeerDevice) -> Result<u64, String> {
+        let (response, result) = oneshot::channel();
+        self.sender
+            .send(NetworkCommand::MeasureLan { peer, response })
+            .map_err(|_| "加密网络服务未运行".to_string())?;
+        result.await.map_err(|_| "测速连接意外中断".to_string())?
+    }
+
     pub(crate) async fn send_test_message(
         &self,
         peer: PeerDevice,
@@ -560,19 +581,13 @@ impl NetworkHandle {
     pub(crate) fn start_file_transfer(
         &self,
         peer: PeerDevice,
-        path: PathBuf,
-        name: String,
-        size: u64,
-        cleanup_source: bool,
+        prepared: PreparedTransferSource,
     ) -> Result<String, String> {
         let transfer_id = Uuid::new_v4().to_string();
         self.sender
             .send(NetworkCommand::SendFile {
                 peer,
-                path,
-                name,
-                size,
-                cleanup_source,
+                prepared,
                 transfer_id: transfer_id.clone(),
             })
             .map_err(|_| "加密网络服务未运行".to_string())?;
@@ -650,6 +665,7 @@ async fn run_network(runtime: NetworkRuntime) -> Result<(), String> {
     let connector = TransportConnector {
         bluetooth: bluetooth.clone(),
         quic: endpoint.clone(),
+        files: lan_pool::Pool::default(),
         relay: relay.clone(),
         peer_to_peer,
     };
@@ -663,7 +679,10 @@ async fn run_network(runtime: NetworkRuntime) -> Result<(), String> {
             }
         });
     }
-    tokio::spawn(relay_worker.run(app.clone(), peers));
+    tokio::spawn(relay_worker.run(app.clone(), Arc::clone(&peers)));
+    app.manage(resume::Cache::default());
+    app.manage(pause::Controls::default());
+    let send_slots = Arc::new(Semaphore::new(MAX_OUTGOING_FILES));
     status.write().active = true;
     let pending: PendingConfirmations = Arc::new(Mutex::new(HashMap::new()));
     let pending_offers: PendingFileOffers = Arc::new(Mutex::new(HashMap::new()));
@@ -687,10 +706,6 @@ async fn run_network(runtime: NetworkRuntime) -> Result<(), String> {
                             .await
                             .map_err(|_| "接收连接超时".to_string())?
                             .map_err(|error| format!("无法接收 QUIC 连接：{error}"))?;
-                        let (send, receive) = timeout(CONNECT_TIMEOUT, connection.accept_bi())
-                            .await
-                            .map_err(|_| "等待加密会话超时".to_string())?
-                            .map_err(|error| format!("无法接收 QUIC 数据流：{error}"))?;
                         let context = IncomingContext {
                             file: FileTransferContext {
                                 app: app.clone(),
@@ -703,13 +718,7 @@ async fn run_network(runtime: NetworkRuntime) -> Result<(), String> {
                             clipboard,
                             pending_pairing: pending,
                         };
-                        handle_incoming(
-                            context,
-                            SessionSend::Quic(send),
-                            SessionReceive::Quic(receive),
-                            None,
-                        )
-                        .await
+                        lan_pool::accept(connection, context).await
                     }.await;
                     if let Err(error) = result {
                         let _ = app.emit("network-error", error);
@@ -821,6 +830,18 @@ async fn run_network(runtime: NetworkRuntime) -> Result<(), String> {
                             .and_then(|sender| sender.send(accepted).map_err(|_| "配对会话已关闭".to_string()));
                         let _ = response.send(result);
                     }
+                    NetworkCommand::MeasureLan { peer, response } => {
+                        let connector = connector.clone();
+                        let context = TrustedSendContext {
+                            app: app.clone(),
+                            local: local.clone(),
+                            identity: identity.clone(),
+                            trust: trust.clone(),
+                        };
+                        tokio::spawn(async move {
+                            let _ = response.send(speed::send(connector, context, peer).await);
+                        });
+                    }
                     NetworkCommand::SendTestMessage { peer, text, response } => {
                         let connector = connector.clone();
                         let context = TrustedSendContext {
@@ -836,10 +857,7 @@ async fn run_network(runtime: NetworkRuntime) -> Result<(), String> {
                     }
                     NetworkCommand::SendFile {
                         peer,
-                        path,
-                        name,
-                        size,
-                        cleanup_source,
+                        prepared,
                         transfer_id,
                     } => {
                         let file_connector = connector.clone();
@@ -857,21 +875,22 @@ async fn run_network(runtime: NetworkRuntime) -> Result<(), String> {
                             id: transfer_id.clone(),
                             peer_id: peer.id.clone(),
                             peer_name: peer.name.clone(),
-                            name,
-                            size,
+                            batch: prepared.batch,
+                            name: prepared.name,
+                            size: prepared.size,
                             direction: "sent".into(),
-                            path: Some(path),
-                            cleanup_source,
                         };
-                        tokio::spawn(async move {
-                            run_outgoing_file_transfer(
-                                file_connector,
-                                context,
-                                peer,
-                                info,
-                                cancel,
-                            ).await;
-                        });
+                        let target = FileSendTarget {
+                            peers: Arc::clone(&peers),
+                            trusted: trust.find(&peer.id),
+                        };
+                        let (queued, slot) = reserve_file_send(Arc::clone(&send_slots));
+                        if queued {
+                            emit_transfer_progress(&app, &info, "queued", 0, Instant::now());
+                        }
+                        tokio::spawn(run_outgoing_file_transfer(
+                            file_connector, context, target, info, prepared.source, cancel, slot,
+                        ));
                     }
                     NetworkCommand::DecideFileOffer { transfer_id, accepted, response } => {
                         let result = pending_offers
@@ -1043,6 +1062,7 @@ async fn handle_incoming(
             )
             .await
         }
+        speed::PURPOSE => speed::receive(&context.file.trust, session).await,
         "trusted-test" => {
             incoming_test_message(context.file.app, context.file.trust, session).await
         }
@@ -1224,7 +1244,13 @@ async fn incoming_test_message(
         return Ok(());
     }
 
-    let (id, text) = match read_encrypted(&mut session.receive, &mut session.transport).await? {
+    let (id, text) = match timeout(
+        FILE_IDLE_TIMEOUT,
+        read_encrypted(&mut session.receive, &mut session.transport),
+    )
+    .await
+    .map_err(|_| "等待测试消息超时".to_string())??
+    {
         WireMessage::TestMessage { id, text } => (id, text),
         _ => return Err("可信会话中收到了错误的消息类型".to_string()),
     };
@@ -1405,41 +1431,94 @@ async fn incoming_clipboard_update(
     Ok(())
 }
 
+// Poll once in command order so Tokio registers FIFO waiters before spawning.
+// Dropping a pending reservation on cancellation removes it from the queue.
+fn reserve_file_send(
+    slots: Arc<Semaphore>,
+) -> (
+    bool,
+    impl Future<Output = Result<OwnedSemaphorePermit, TransferFailure>>,
+) {
+    let mut reservation = Box::pin(slots.acquire_owned());
+    let immediate = reservation.as_mut().now_or_never();
+    (immediate.is_none(), async move {
+        match immediate {
+            Some(result) => result,
+            None => reservation.await,
+        }
+        .map_err(|_| TransferFailure::failed("文件发送队列已关闭"))
+    })
+}
+
+struct FileSendTarget {
+    peers: Arc<RwLock<HashMap<String, PeerDevice>>>,
+    trusted: Option<TrustedDevice>,
+}
+
+impl FileSendTarget {
+    // Discovery can change during a long queue. Use fresh addresses but never
+    // silently redirect a queued file to a new pairing or transport.
+    fn resolve(
+        self,
+        id: &str,
+        trust: &TrustStore,
+    ) -> Result<(PeerDevice, TrustedDevice), TransferFailure> {
+        let trusted = trust
+            .find(id)
+            .ok_or_else(|| TransferFailure::failed("请先完成设备配对"))?;
+        if !self.trusted.is_some_and(|original| {
+            original.public_key == trusted.public_key
+                && original.transport_preference == trusted.transport_preference
+        }) {
+            return Err(TransferFailure::failed(
+                "设备配对或连接方式已变化，请重新发送",
+            ));
+        }
+        let peer = self
+            .peers
+            .read()
+            .get(id)
+            .cloned()
+            .ok_or_else(|| TransferFailure::failed("目标设备已离线，请重新扫描"))?;
+        if !peer.is_protocol_compatible() {
+            return Err(TransferFailure::failed("目标设备协议版本不兼容"));
+        }
+        Ok((peer, trusted))
+    }
+}
+
 async fn run_outgoing_file_transfer(
     connector: TransportConnector,
     context: FileTransferContext,
-    peer: PeerDevice,
+    target: FileSendTarget,
     info: TransferInfo,
+    source: TransferSource,
     cancel: TransferCancellation,
+    slot: impl Future<Output = Result<OwnedSemaphorePermit, TransferFailure>>,
 ) {
     let transfer_id = info.id.clone();
-    let Some(path) = info.path.clone() else {
-        emit_transfer_result(
-            &context.app,
-            &info,
-            "failed",
-            "待发送文件路径无效",
-            None,
-            None,
-        );
-        context.active_transfers.lock().remove(&transfer_id);
-        return;
-    };
+    let path = source.local_path();
     // Dropping this future drops the entire session. Never reuse a Noise stream
     // after interrupting a partially written encrypted frame.
-    let outcome = cancel_transfer_operation(
-        &cancel,
-        outgoing_file_transfer(connector, &context, &peer, &path, &info, &cancel),
-    )
+    let outcome = cancel_transfer_operation(&cancel, async {
+        let _permit = slot.await?;
+        ensure_not_cancelled(&cancel)?;
+        let (peer, trusted) = target.resolve(&info.peer_id, &context.trust)?;
+        emit_transfer_progress(&context.app, &info, "connecting", 0, Instant::now());
+        outgoing_file_transfer(connector, &context, &peer, &trusted, source, &info, &cancel).await
+    })
     .await;
     context.active_transfers.lock().remove(&transfer_id);
     // Once the authenticated receipt arrives, cancellation cannot undo delivery.
     if outcome.is_ok() {
-        if let Err(error) = context.trust.touch(&peer.id, unix_millis()).await {
+        if let Err(error) = context.trust.touch(&info.peer_id, unix_millis()).await {
             let _ = context.app.emit("network-error", error);
         }
     }
-    let result_path = (!info.cleanup_source).then(|| path.clone());
+    #[cfg(target_os = "ios")]
+    let result_path = None;
+    #[cfg(not(target_os = "ios"))]
+    let result_path = path;
 
     match outcome {
         Ok(sha256) => emit_transfer_result(
@@ -1447,7 +1526,7 @@ async fn run_outgoing_file_transfer(
             &info,
             "completed",
             "文件已加密发送并由对端校验",
-            result_path.clone(),
+            result_path,
             Some(sha256),
         ),
         Err(failure) => emit_transfer_result(
@@ -1459,8 +1538,9 @@ async fn run_outgoing_file_transfer(
             None,
         ),
     }
-    if info.cleanup_source {
-        let _ = tokio::fs::remove_file(&path).await;
+    #[cfg(target_os = "ios")]
+    if let Some(path) = path {
+        let _ = tokio::fs::remove_file(path).await;
     }
 }
 
@@ -1468,19 +1548,29 @@ async fn outgoing_file_transfer(
     connector: TransportConnector,
     context: &FileTransferContext,
     peer: &PeerDevice,
-    path: &Path,
+    trusted: &TrustedDevice,
+    source: TransferSource,
     info: &TransferInfo,
     cancel: &TransferCancellation,
 ) -> Result<String, TransferFailure> {
-    let trusted = context
-        .trust
-        .find(&peer.id)
-        .ok_or_else(|| TransferFailure::failed("请先完成设备配对"))?;
     let expected_key = decode_public_key(&trusted.public_key).map_err(TransferFailure::failed)?;
-    let (send, receive) = connector
-        .connect(peer, trusted.transport_preference)
-        .await
-        .map_err(TransferFailure::failed)?;
+    let (send, receive) = if trusted.transport_preference == TransportPreference::Lan {
+        let (tx, rx) = connector
+            .files
+            .open(&connector.quic, peer)
+            .await
+            .map_err(|e| {
+                TransferFailure::failed(format!(
+                    "局域网直连失败：{e}。请检查本地网络权限、防火墙和客户端隔离设置"
+                ))
+            })?;
+        (SessionSend::Quic(tx), SessionReceive::Quic(rx))
+    } else {
+        connector
+            .connect(peer, trusted.transport_preference)
+            .await
+            .map_err(TransferFailure::failed)?
+    };
     let mut session = initiator_handshake(send, receive, &context.identity, &context.local, "file")
         .await
         .map_err(TransferFailure::failed)?;
@@ -1495,11 +1585,17 @@ async fn outgoing_file_transfer(
         .capabilities
         .iter()
         .any(|capability| capability == "streaming-file-hash");
+    let mut source = open_transfer_source(source).await?;
     let offered_sha256 = if streams_hash {
         None
     } else {
         emit_transfer_progress(&context.app, info, "hashing", 0, Instant::now());
-        Some(hash_file(&context.app, info, path, cancel).await?)
+        Some(
+            hash_file(&mut source, info.size, cancel, |bytes, started| {
+                emit_transfer_progress(&context.app, info, "hashing", bytes, started);
+            })
+            .await?,
+        )
     };
     ensure_not_cancelled(cancel)?;
 
@@ -1507,6 +1603,18 @@ async fn outgoing_file_transfer(
         &mut session.send,
         &mut session.transport,
         &WireMessage::FileOffer {
+            batch: info
+                .batch
+                .as_ref()
+                .filter(|batch| {
+                    session
+                        .peer
+                        .capabilities
+                        .iter()
+                        .any(|c| c == "file-batch-v1")
+                        && batch.matches(&info.name, info.size)
+                })
+                .cloned(),
             transfer_id: info.id.clone(),
             name: info.name.clone(),
             size: info.size,
@@ -1526,11 +1634,16 @@ async fn outgoing_file_transfer(
         "文件发送已取消",
     )
     .await?;
-    match decision {
-        WireMessage::FileDecision { accepted: true, .. } => {}
+    let requested = match decision {
+        WireMessage::FileDecision {
+            accepted: true,
+            offset,
+            ..
+        } => offset,
         WireMessage::FileDecision {
             accepted: false,
             reason,
+            ..
         } => {
             return Err(TransferFailure::rejected(
                 reason.unwrap_or_else(|| "对端拒绝接收文件".to_string()),
@@ -1542,13 +1655,35 @@ async fn outgoing_file_transfer(
             return Err(TransferFailure::failed(message));
         }
         _ => return Err(TransferFailure::failed("对端返回了错误的文件接收响应")),
+    };
+    if requested > 0
+        && !session
+            .peer
+            .capabilities
+            .iter()
+            .any(|c| c == "resume-prefix-v1")
+    {
+        return Err(TransferFailure::failed("对端未声明断点续传能力"));
     }
-
-    let mut file = start_file_read_ahead(path.to_path_buf(), info.size, cancel.clone()).await?;
+    let (base, mut send_hash) = resume::verify(
+        &mut session,
+        &mut source,
+        requested,
+        info.size,
+        cancel,
+        |n, start| emit_transfer_progress(&context.app, info, "resuming", n, start),
+    )
+    .await?;
+    let mut file = start_file_read_ahead(source, info.size - base, cancel.clone());
     let mut chunk_buffers = ChunkWriteBuffers::new();
-    let mut transferred = 0_u64;
-    let mut send_hash = Sha256::new();
-    let started = Instant::now();
+    let mut transferred = base;
+    let mut pause = session
+        .peer
+        .capabilities
+        .iter()
+        .any(|v| v == pause::CAPABILITY)
+        .then(|| context.app.state::<pause::Controls>().register(&info.id));
+    let mut started = Instant::now();
     let mut last_progress = Instant::now() - PROGRESS_INTERVAL;
 
     loop {
@@ -1557,6 +1692,20 @@ async fn outgoing_file_transfer(
             break;
         };
         let chunk = chunk.map_err(TransferFailure::failed)?;
+        if let Some(control) = pause.as_mut().filter(|p| p.is_paused()) {
+            let since = Instant::now();
+            emit_progress_since(&context.app, info, "paused", transferred, started, base);
+            control.wait(&mut session).await?;
+            started += since.elapsed();
+            emit_progress_since(
+                &context.app,
+                info,
+                "transferring",
+                transferred,
+                started,
+                base,
+            );
+        }
         let read = chunk.len();
         if transferred.saturating_add(read as u64) > info.size {
             return Err(TransferFailure::failed("文件在发送期间发生变化，请重试"));
@@ -1580,13 +1729,21 @@ async fn outgoing_file_transfer(
         transferred += read as u64;
         let _ = file.recycled.try_send(chunk);
         if should_emit_progress(&mut last_progress, transferred == info.size) {
-            emit_transfer_progress(&context.app, info, "transferring", transferred, started);
+            emit_progress_since(
+                &context.app,
+                info,
+                "transferring",
+                transferred,
+                started,
+                base,
+            );
         }
     }
 
     if transferred != info.size {
         return Err(TransferFailure::failed("文件在发送期间发生变化，请重试"));
     }
+    drop(pause);
     let sent_sha256 = hex::encode(send_hash.finalize());
     if let Some(expected_sha256) = offered_sha256.as_deref() {
         if sent_sha256 != expected_sha256 {
@@ -1632,6 +1789,38 @@ async fn outgoing_file_transfer(
     Ok(sent_sha256)
 }
 
+impl FileBatch {
+    fn matches(&self, name: &str, size: u64) -> bool {
+        (2..=20).contains(&self.files.len())
+            && Uuid::parse_str(&self.id).is_ok()
+            && self.files.iter().all(|item| {
+                item.size < (1_u64 << 53)
+                    && validate_file_name(&item.name).is_ok_and(|valid| valid == item.name)
+            })
+            && self
+                .files
+                .get(self.index)
+                .is_some_and(|item| item.name == name && item.size == size)
+    }
+
+    fn bind_to_offer(
+        &mut self,
+        key: &[u8; 32],
+        peer: &str,
+        name: &str,
+        size: u64,
+    ) -> Result<(), String> {
+        if !self.matches(name, size) {
+            return Err("批次清单与文件请求不一致".into());
+        }
+        // Only the authenticated peer and this exact manifest can share consent.
+        let binding =
+            serde_json::to_vec(&(key, peer, &self.id, &self.files)).map_err(|e| e.to_string())?;
+        self.id = hex::encode(Sha256::digest(binding));
+        Ok(())
+    }
+}
+
 async fn handle_incoming_file_transfer(
     context: FileTransferContext,
     mut session: NoiseSession,
@@ -1646,13 +1835,14 @@ async fn handle_incoming_file_transfer(
     )
     .await
     .map_err(|_| "等待文件信息超时".to_string())??;
-    let (transfer_id, raw_name, size, offered_sha256) = match offer {
+    let (transfer_id, raw_name, size, offered_sha256, mut batch) = match offer {
         WireMessage::FileOffer {
+            batch,
             transfer_id,
             name,
             size,
             sha256,
-        } => (transfer_id, name, size, sha256),
+        } => (transfer_id, name, size, sha256, batch),
         _ => return Err("文件会话没有提供有效的文件信息".to_string()),
     };
     Uuid::parse_str(&transfer_id).map_err(|_| "文件传输标识无效".to_string())?;
@@ -1668,15 +1858,17 @@ async fn handle_incoming_file_transfer(
         return Err("对端省略了文件校验值，但未声明流式校验能力".into());
     }
 
+    if let Some(group) = &mut batch {
+        group.bind_to_offer(&session.remote_static, &session.peer.id, &name, size)?;
+    }
     let info = TransferInfo {
+        batch: None,
         id: transfer_id.clone(),
         peer_id: session.peer.id.clone(),
         peer_name: session.peer.name.clone(),
         name: name.clone(),
         size,
         direction: "received".into(),
-        path: None,
-        cleanup_source: false,
     };
     let (cancel_sender, cancel) = watch::channel(false);
     {
@@ -1689,9 +1881,17 @@ async fn handle_incoming_file_transfer(
 
     let mut can_send_failure = false;
     let result: Result<(PathBuf, String, String), TransferFailure> = async {
+        let destination = crate::receive_directory::current(&context.app)
+            .map_err(TransferFailure::failed)?;
+        let resumable = session.peer.capabilities.iter().any(|c| c == "resume-prefix-v1");
+        let available_bytes = destination.available().await;
         let (confirmation, decision) = oneshot::channel();
         context.pending_offers.lock().insert(transfer_id.clone(), confirmation);
         context.app.emit("file-offer", FileOfferEvent {
+            destination: destination.path.to_string_lossy().into_owned(),
+            available_bytes,
+            resumable,
+            batch,
             transfer_id: transfer_id.clone(),
             peer_id: info.peer_id.clone(),
             peer_name: info.peer_name.clone(),
@@ -1706,24 +1906,48 @@ async fn handle_incoming_file_transfer(
             result = timeout(FILE_OFFER_TIMEOUT, decision) => matches!(result, Ok(Ok(true))),
         };
         context.pending_offers.lock().remove(&transfer_id);
+        let partial = if accepted {
+            if let Err(message) = destination.prepare().await {
+                let _ = write_encrypted(&mut session.send, &mut session.transport,
+                    &WireMessage::Error { message: "接收目录不可用".into() }).await;
+                let _ = finish_stream(&mut session.send);
+                return Err(TransferFailure::failed(message));
+            }
+            let cache = context.app.state::<resume::Cache>();
+            let partial = cache.open(session.remote_static, &destination.path, &info.name, size, resumable).await?;
+            if let Err(message) = destination.check_space(size - partial.offset).await {
+                partial.save();
+                let _ = write_encrypted(&mut session.send, &mut session.transport,
+                    &WireMessage::Error { message: "接收端存储空间不足".into() }).await;
+                let _ = finish_stream(&mut session.send);
+                return Err(TransferFailure::failed(message));
+            }
+            Some(partial)
+        } else { None };
         let response = write_encrypted(
             &mut session.send,
             &mut session.transport,
             &WireMessage::FileDecision {
+                offset: partial.as_ref().map_or(0, |part| part.offset),
                 accepted,
                 reason: (!accepted).then(|| "接收端已拒绝或请求超时".to_string()),
             },
         ).await;
-        if !accepted {
+        let Some(partial) = partial else {
             let _ = finish_stream(&mut session.send);
             return Err(TransferFailure::rejected("已拒绝接收文件"));
+        };
+        if let Err(error) = response {
+            partial.save();
+            return Err(TransferFailure::failed(error));
         }
-        response.map_err(TransferFailure::failed)?;
         can_send_failure = true;
 
         emit_transfer_progress(&context.app, &info, "transferring", 0, Instant::now());
         let (path, verified_sha256) = receive_file_payload(
             &context.app,
+            &destination,
+            partial,
             &info,
             offered_sha256.as_deref(),
             &cancel,
@@ -1803,14 +2027,21 @@ async fn finalize_received_file(
     (path, message, sha256)
 }
 
-async fn start_file_read_ahead(
-    path: PathBuf,
+async fn open_transfer_source(source: TransferSource) -> Result<File, TransferFailure> {
+    match source {
+        TransferSource::Path(path) => File::open(path)
+            .await
+            .map_err(|error| TransferFailure::failed(format!("无法打开待发送文件：{error}"))),
+        #[cfg(any(desktop, target_os = "android", test))]
+        TransferSource::Opened(file) => Ok(File::from_std(file)),
+    }
+}
+
+fn start_file_read_ahead(
+    source: File,
     expected_size: u64,
     cancel: TransferCancellation,
-) -> Result<ReadAheadFile, TransferFailure> {
-    let source = File::open(&path)
-        .await
-        .map_err(|error| TransferFailure::failed(format!("无法打开待发送文件：{error}")))?;
+) -> ReadAheadFile {
     let (chunk_sender, chunks) = mpsc::channel(FILE_PIPELINE_DEPTH);
     let (recycled, mut recycled_buffers) = mpsc::channel(FILE_PIPELINE_DEPTH);
 
@@ -1856,25 +2087,35 @@ async fn start_file_read_ahead(
         }
     });
 
-    Ok(ReadAheadFile { chunks, recycled })
+    ReadAheadFile { chunks, recycled }
 }
 
-fn start_file_write_behind(file: File) -> WriteBehindFile {
+struct WriteSeed(File, u64, Sha256);
+
+impl From<File> for WriteSeed {
+    fn from(file: File) -> Self {
+        Self(file, 0, Sha256::new())
+    }
+}
+
+fn start_file_write_behind(file: impl Into<WriteSeed>) -> WriteBehindFile {
+    let WriteSeed(file, mut written, mut hasher) = file.into();
     let (chunks, mut chunk_receiver) = mpsc::channel::<(u64, Vec<u8>)>(FILE_PIPELINE_DEPTH);
     let (recycled_sender, recycled) = mpsc::channel(FILE_PIPELINE_DEPTH);
     let task = tokio::spawn(async move {
         let mut file = BufWriter::with_capacity(FILE_IO_BUFFER_SIZE, file);
-        let mut hasher = Sha256::new();
-        let mut written = 0_u64;
         while let Some((offset, bytes)) = chunk_receiver.recv().await {
             if offset != written {
                 return Err(TransferFailure::failed("文件写入队列偏移无效"));
             }
-            file.write_all(&bytes)
+            let data = bytes
+                .get(CHUNK_HEADER_SIZE..)
+                .ok_or_else(|| TransferFailure::failed("文件写入队列分块头无效"))?;
+            file.write_all(data)
                 .await
                 .map_err(|error| TransferFailure::failed(format!("写入临时文件失败：{error}")))?;
-            hasher.update(&bytes);
-            written += bytes.len() as u64;
+            hasher.update(data);
+            written += data.len() as u64;
             let _ = recycled_sender.try_send(bytes);
         }
         file.flush()
@@ -1887,48 +2128,85 @@ fn start_file_write_behind(file: File) -> WriteBehindFile {
         Ok((written, hex::encode(hasher.finalize())))
     });
     WriteBehindFile {
-        chunks: Some(chunks),
+        chunks,
         recycled,
         task,
     }
 }
 
+impl WriteBehindFile {
+    // Consume the writer even on failure so cleanup cannot poll a completed task.
+    async fn finish(self) -> Result<(u64, String), TransferFailure> {
+        drop(self.chunks);
+        self.task
+            .await
+            .map_err(|error| TransferFailure::failed(format!("文件写入任务意外结束：{error}")))?
+    }
+
+    async fn abort(self) {
+        self.task.abort();
+        let _ = self.task.await;
+    }
+}
+
 async fn receive_file_payload(
     app: &AppHandle,
+    destination: &crate::receive_directory::Destination,
+    partial: resume::Partial,
     info: &TransferInfo,
     offered_sha256: Option<&str>,
     cancel: &TransferCancellation,
     session: &mut NoiseSession,
 ) -> Result<(PathBuf, String), TransferFailure> {
-    #[cfg(target_os = "ios")]
-    let download_dir = app
-        .path()
-        .document_dir()
-        .map_err(|error| TransferFailure::failed(format!("无法定位应用文稿目录：{error}")))?
-        .join("Neloa");
-    #[cfg(not(target_os = "ios"))]
-    let download_dir = app
-        .path()
-        .download_dir()
-        .map_err(|error| TransferFailure::failed(format!("无法定位系统下载目录：{error}")))?
-        .join("Neloa");
-    tokio::fs::create_dir_all(&download_dir)
+    let download_dir = &destination.path;
+    let temporary_path = partial.path().to_owned();
+    let mut output = partial.reopen()?;
+    let (base, digest) = match resume::verify(
+        session,
+        &mut output,
+        partial.offset,
+        info.size,
+        cancel,
+        |n, start| emit_transfer_progress(app, info, "resuming", n, start),
+    )
+    .await
+    {
+        Ok(state) => state,
+        Err(error) => {
+            if error.status == "failed" {
+                partial.save();
+            }
+            return Err(error);
+        }
+    };
+    if base != partial.offset {
+        output
+            .set_len(base)
+            .await
+            .map_err(|e| TransferFailure::failed(e.to_string()))?;
+        destination
+            .check_space(info.size)
+            .await
+            .map_err(TransferFailure::failed)?;
+    }
+    let mut interrupted = false;
+    let file = output
+        .seek(io::SeekFrom::Start(base))
         .await
-        .map_err(|error| TransferFailure::failed(format!("无法创建接收目录：{error}")))?;
-    let temporary_path = download_dir.join(format!(".neloa-{}.part", info.id));
-    let file = OpenOptions::new()
-        .create_new(true)
-        .write(true)
-        .open(&temporary_path)
-        .await
+        .map(|_| WriteSeed(output, base, digest))
         .map_err(|error| TransferFailure::failed(format!("无法创建临时接收文件：{error}")))?;
-    let mut file = start_file_write_behind(file);
-    let mut writer_completed = false;
+    let mut writer = Some(start_file_write_behind(file));
 
     let receive_result = async {
-        let mut transferred = 0_u64;
+        let mut transferred = base;
+        let can_pause = session
+            .peer
+            .capabilities
+            .iter()
+            .any(|v| v == pause::CAPABILITY);
+        let mut paused_since: Option<Instant> = None;
         let mut record_buffers = SecureRecordBuffers::new();
-        let started = Instant::now();
+        let mut started = Instant::now();
         let mut last_progress = Instant::now() - PROGRESS_INTERVAL;
         loop {
             if is_cancelled(cancel) {
@@ -1945,9 +2223,24 @@ async fn receive_file_payload(
                 "文件传输长时间没有数据",
                 "文件接收已取消",
             )
-            .await?;
+            .await
+            .inspect_err(|e| {
+                interrupted = e.status == "failed" && !is_cancelled(cancel);
+            })?;
             match record {
+                BorrowedSecureRecord::Control(WireMessage::FilePaused)
+                    if can_pause && transferred < info.size =>
+                {
+                    if paused_since.is_none() {
+                        paused_since = Some(Instant::now());
+                        emit_progress_since(app, info, "paused", transferred, started, base);
+                    }
+                }
                 BorrowedSecureRecord::FileChunk { offset, bytes } => {
+                    if let Some(since) = paused_since.take() {
+                        started += since.elapsed();
+                        last_progress = Instant::now() - PROGRESS_INTERVAL;
+                    }
                     if offset != transferred {
                         return Err(TransferFailure::failed("文件分块顺序或偏移无效"));
                     }
@@ -1956,21 +2249,18 @@ async fn receive_file_payload(
                     {
                         return Err(TransferFailure::failed("文件分块大小无效"));
                     }
-                    let mut owned = file
-                        .recycled
-                        .try_recv()
-                        .unwrap_or_else(|_| Vec::with_capacity(FILE_CHUNK_SIZE));
-                    owned.clear();
-                    owned.extend_from_slice(bytes);
+                    let file = writer
+                        .as_mut()
+                        .ok_or_else(|| TransferFailure::failed("文件写入队列已关闭"))?;
+                    let length = bytes.len();
+                    let owned = record_buffers.take_chunk(length, file.recycled.try_recv().ok());
                     file.chunks
-                        .as_ref()
-                        .ok_or_else(|| TransferFailure::failed("文件写入队列已关闭"))?
                         .send((offset, owned))
                         .await
                         .map_err(|_| TransferFailure::failed("文件写入任务意外结束"))?;
-                    transferred += bytes.len() as u64;
+                    transferred += length as u64;
                     if should_emit_progress(&mut last_progress, transferred == info.size) {
-                        emit_transfer_progress(app, info, "transferring", transferred, started);
+                        emit_progress_since(app, info, "transferring", transferred, started, base);
                     }
                 }
                 BorrowedSecureRecord::Control(WireMessage::FileComplete { size, sha256 }) => {
@@ -1978,11 +2268,10 @@ async fn receive_file_payload(
                         return Err(TransferFailure::failed("接收文件大小与发送信息不一致"));
                     }
                     validate_sha256(&sha256).map_err(TransferFailure::failed)?;
-                    drop(file.chunks.take());
-                    let (written, actual_sha256) = (&mut file.task).await.map_err(|error| {
-                        TransferFailure::failed(format!("文件写入任务意外结束：{error}"))
-                    })??;
-                    writer_completed = true;
+                    let file = writer
+                        .take()
+                        .ok_or_else(|| TransferFailure::failed("文件写入队列已关闭"))?;
+                    let (written, actual_sha256) = file.finish().await?;
                     if written != info.size {
                         return Err(TransferFailure::failed("写入文件大小与发送信息不一致"));
                     }
@@ -1992,9 +2281,8 @@ async fn receive_file_payload(
                         return Err(TransferFailure::failed("SHA-256 校验失败，文件已丢弃"));
                     }
                     emit_transfer_progress(app, info, "verifying", transferred, started);
-                    let path =
-                        publish_without_overwrite(&temporary_path, &download_dir, &info.name)
-                            .await?;
+                    let path = publish_without_overwrite(&temporary_path, download_dir, &info.name)
+                        .await?;
                     return Ok((path, actual_sha256));
                 }
                 BorrowedSecureRecord::Control(WireMessage::FileCancel { message }) => {
@@ -2006,27 +2294,27 @@ async fn receive_file_payload(
     }
     .await;
 
-    if !writer_completed {
-        drop(file.chunks.take());
-        file.task.abort();
-        let _ = file.task.await;
+    if let Some(file) = writer {
+        file.abort().await;
     }
     if receive_result.is_err() {
+        if interrupted && partial.save() {
+            return Err(TransferFailure::failed(
+                "连接中断，已接收部分将保留 30 分钟，请在发送端重试",
+            ));
+        }
         let _ = tokio::fs::remove_file(&temporary_path).await;
     }
     receive_result
 }
 
 async fn hash_file(
-    app: &AppHandle,
-    info: &TransferInfo,
-    path: &Path,
+    source: &mut File,
+    expected_size: u64,
     cancel: &TransferCancellation,
+    mut progress: impl FnMut(u64, Instant),
 ) -> Result<String, TransferFailure> {
-    let file = File::open(path)
-        .await
-        .map_err(|error| TransferFailure::failed(format!("无法打开待发送文件：{error}")))?;
-    let mut file = BufReader::with_capacity(FILE_IO_BUFFER_SIZE, file);
+    let mut file = BufReader::with_capacity(FILE_IO_BUFFER_SIZE, source);
     let mut hasher = Sha256::new();
     let mut buffer = vec![0_u8; 256 * 1024];
     let mut processed = 0_u64;
@@ -2043,19 +2331,22 @@ async fn hash_file(
         }
         hasher.update(&buffer[..read]);
         processed += read as u64;
-        if processed > info.size {
+        if processed > expected_size {
             return Err(TransferFailure::failed("文件大小已变化，请重新选择"));
         }
-        if should_emit_progress(&mut last_progress, processed == info.size) {
-            emit_transfer_progress(app, info, "hashing", processed, started);
+        if should_emit_progress(&mut last_progress, processed == expected_size) {
+            progress(processed, started);
         }
     }
-    if processed != info.size {
+    if processed != expected_size {
         return Err(TransferFailure::failed("文件大小已变化，请重新选择"));
     }
-    if info.size == 0 {
-        emit_transfer_progress(app, info, "hashing", 0, started);
+    if expected_size == 0 {
+        progress(0, started);
     }
+    file.rewind()
+        .await
+        .map_err(|error| TransferFailure::failed(format!("无法重新读取待发送文件：{error}")))?;
     Ok(hex::encode(hasher.finalize()))
 }
 
@@ -2230,9 +2521,20 @@ fn emit_transfer_progress(
     transferred: u64,
     started: Instant,
 ) {
+    emit_progress_since(app, info, stage, transferred, started, 0);
+}
+
+fn emit_progress_since(
+    app: &AppHandle,
+    info: &TransferInfo,
+    stage: &str,
+    transferred: u64,
+    started: Instant,
+    base: u64,
+) {
     let elapsed = started.elapsed().as_secs_f64();
-    let bytes_per_second = if elapsed > 0.0 {
-        (transferred as f64 / elapsed) as u64
+    let bytes_per_second = if stage != "paused" && elapsed > 0.0 {
+        (transferred.saturating_sub(base) as f64 / elapsed) as u64
     } else {
         0
     };
@@ -2245,6 +2547,10 @@ fn emit_transfer_progress(
             name: info.name.clone(),
             direction: info.direction.clone(),
             stage: stage.to_string(),
+            can_pause: info.direction == "sent"
+                && transferred < info.size
+                && matches!(stage, "transferring" | "paused")
+                && app.state::<pause::Controls>().active(&info.id),
             transferred,
             size: info.size,
             bytes_per_second,
@@ -2309,6 +2615,8 @@ enum WireMessage {
     PairDecision {
         accepted: bool,
     },
+    SpeedReady,
+    SpeedDone,
     TestMessage {
         id: String,
         text: String,
@@ -2326,13 +2634,22 @@ enum WireMessage {
         message: String,
     },
     FileOffer {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        batch: Option<FileBatch>,
         transfer_id: String,
         name: String,
         size: u64,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         sha256: Option<String>,
     },
+    FilePaused,
+    FilePrefix {
+        offset: u64,
+        sha256: String,
+    },
     FileDecision {
+        #[serde(default)]
+        offset: u64,
         accepted: bool,
         reason: Option<String>,
     },
@@ -2382,12 +2699,26 @@ struct SecureRecordBuffers {
 }
 
 impl SecureRecordBuffers {
+    // The decrypt buffer can be larger than the authenticated plaintext, e.g.
+    // after a full chunk followed by a short final chunk. Never queue its tail.
+    fn take_chunk(&mut self, length: usize, recycled: Option<Vec<u8>>) -> Vec<u8> {
+        let mut frame = std::mem::replace(&mut self.payload, recycled.unwrap_or_default());
+        frame.truncate(CHUNK_HEADER_SIZE + length);
+        frame
+    }
+
     fn new() -> Self {
         Self {
             encrypted: Vec::with_capacity(FILE_CHUNK_SIZE + 9 + 64),
             payload: vec![0_u8; FILE_CHUNK_SIZE + 9 + 64],
         }
     }
+}
+
+async fn read_handshake_frame(receive: &mut SessionReceive) -> Result<Vec<u8>, String> {
+    timeout(FILE_IDLE_TIMEOUT, read_frame(receive))
+        .await
+        .map_err(|_| "等待 Noise 握手消息超时".to_string())?
 }
 
 async fn initiator_handshake(
@@ -2410,7 +2741,7 @@ async fn initiator_handshake(
         .map_err(|error| format!("无法生成 Noise 握手消息 1：{error}"))?;
     write_frame(&mut send, &output[..size]).await?;
 
-    let message = read_frame(&mut receive).await?;
+    let message = read_handshake_frame(&mut receive).await?;
     let size = noise
         .read_message(&message, &mut output)
         .map_err(|error| format!("无法验证 Noise 握手消息 2：{error}"))?;
@@ -2444,7 +2775,7 @@ async fn responder_handshake(
         .map_err(|error| format!("无法初始化 Noise 响应方：{error}"))?;
     let mut output = vec![0_u8; FRAME_LIMIT];
 
-    let message = read_frame(&mut receive).await?;
+    let message = read_handshake_frame(&mut receive).await?;
     noise
         .read_message(&message, &mut output)
         .map_err(|error| format!("无法验证 Noise 握手消息 1：{error}"))?;
@@ -2457,7 +2788,7 @@ async fn responder_handshake(
         .map_err(|error| format!("无法生成 Noise 握手消息 2：{error}"))?;
     write_frame(&mut send, &output[..size]).await?;
 
-    let message = read_frame(&mut receive).await?;
+    let message = read_handshake_frame(&mut receive).await?;
     let size = noise
         .read_message(&message, &mut output)
         .map_err(|error| format!("无法验证 Noise 握手消息 3：{error}"))?;
@@ -2522,6 +2853,7 @@ fn ensure_protocol_compatible(peer: &HandshakeMetadata) -> Result<(), String> {
 fn ensure_peer_capability(peer: &HandshakeMetadata, purpose: &str) -> Result<(), String> {
     let required = match purpose {
         "pair" => Some("pairing"),
+        speed::PURPOSE => Some(speed::PURPOSE),
         "trusted-test" => Some("test-message"),
         "file" => Some("file-transfer"),
         "clipboard" => Some("clipboard-text"),
@@ -2650,17 +2982,17 @@ async fn read_secure_record_buffered<'a>(
 
 fn decode_secure_payload(payload: &[u8]) -> Result<BorrowedSecureRecord<'_>, String> {
     if payload.first() == Some(&0) {
-        if payload.len() < 9 {
+        if payload.len() < CHUNK_HEADER_SIZE {
             return Err("加密文件分块头部不完整".to_string());
         }
         let offset = u64::from_be_bytes(
-            payload[1..9]
+            payload[1..CHUNK_HEADER_SIZE]
                 .try_into()
                 .map_err(|_| "文件分块偏移无效".to_string())?,
         );
         Ok(BorrowedSecureRecord::FileChunk {
             offset,
-            bytes: &payload[9..],
+            bytes: &payload[CHUNK_HEADER_SIZE..],
         })
     } else {
         serde_json::from_slice(payload)
@@ -2759,6 +3091,13 @@ async fn connect_quic(
     endpoint: &Endpoint,
     peer: &PeerDevice,
 ) -> Result<(SendStream, RecvStream), String> {
+    dial_quic(endpoint, peer).await.map(|(_, stream)| stream)
+}
+
+async fn dial_quic(
+    endpoint: &Endpoint,
+    peer: &PeerDevice,
+) -> Result<(quinn::Connection, (SendStream, RecvStream)), String> {
     let mut addresses = peer
         .addresses
         .iter()
@@ -2780,10 +3119,11 @@ async fn connect_quic(
                 .map_err(|error| format!("无法创建 QUIC 连接：{error}"))?
                 .await
                 .map_err(|error| format!("无法连接设备：{error}"))?;
-            connection
+            let stream = connection
                 .open_bi()
                 .await
-                .map_err(|error| format!("无法打开加密数据流：{error}"))
+                .map_err(|error| format!("无法打开加密数据流：{error}"))?;
+            Ok::<_, String>((connection, stream))
         })
         .collect::<FuturesUnordered<_>>();
     timeout(CONNECT_TIMEOUT, async {
@@ -2833,6 +3173,9 @@ fn insecure_quic_client_config() -> Result<ClientConfig, String> {
 fn lan_transport_config() -> Arc<TransportConfig> {
     let mut transport = TransportConfig::default();
     transport
+        // Consent can take 120s. Ping before Quinn's 30s idle deadline, including
+        // when an older peer still advertises that default.
+        .keep_alive_interval(Some(Duration::from_secs(10)))
         .max_concurrent_bidi_streams(16_u8.into())
         .max_concurrent_uni_streams(0_u8.into())
         .stream_receive_window(VarInt::from_u32(LAN_STREAM_WINDOW))
@@ -2969,6 +3312,120 @@ mod tests {
     use super::*;
 
     #[tokio::test]
+    async fn outgoing_files_reserve_slots_in_command_order() {
+        let slots = Arc::new(Semaphore::new(2));
+        let reserve = || reserve_file_send(Arc::clone(&slots));
+        let (queued, first) = reserve();
+        assert!(!queued);
+        let first = first.await.unwrap();
+        let (queued, second) = reserve();
+        assert!(!queued);
+        let second = second.await.unwrap();
+        let (queued, third) = reserve();
+        assert!(queued);
+        let (queued, fourth) = reserve();
+        assert!(queued);
+        let mut fourth = Box::pin(fourth);
+
+        // Even if the fourth task runs first, the next slot belongs to the third.
+        drop(first);
+        assert!(fourth.as_mut().now_or_never().is_none());
+        let third = third.now_or_never().unwrap().unwrap();
+        drop(second);
+        let fourth = fourth.now_or_never().unwrap().unwrap();
+        assert_eq!(slots.available_permits(), 0);
+        drop((third, fourth));
+        assert_eq!(slots.available_permits(), 2);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn cancelling_queued_file_skips_it_without_starting_or_waiting_for_a_slot() {
+        let slots = Arc::new(Semaphore::new(1));
+        let active = Arc::clone(&slots).acquire_owned().await.unwrap();
+        let (_, waiting) = reserve_file_send(Arc::clone(&slots));
+        let (_, next) = reserve_file_send(Arc::clone(&slots));
+        let (sender, cancel) = watch::channel(false);
+        let queued = tokio::spawn(async move {
+            cancel_transfer_operation::<()>(&cancel, async {
+                let _permit = waiting.await?;
+                panic!("cancelled file must not start");
+            })
+            .await
+        });
+        tokio::task::yield_now().await;
+        tokio::time::advance(FILE_OFFER_TIMEOUT + Duration::from_secs(1)).await;
+        assert!(!queued.is_finished());
+        sender.send_replace(true);
+        let result = timeout(Duration::from_secs(1), queued)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(result.unwrap_err().status, "cancelled");
+        assert_eq!(slots.available_permits(), 0);
+        drop(active);
+        drop(next.now_or_never().unwrap().unwrap());
+        assert_eq!(slots.available_permits(), 1);
+    }
+
+    #[test]
+    fn queued_files_require_the_original_pairing_and_transport() {
+        let directory = tempfile::tempdir().unwrap();
+        let trust = TrustStore::load(directory.path().join("trusted.json")).unwrap();
+        let mut device = TrustedDevice {
+            id: "peer".into(),
+            name: "Peer".into(),
+            alias: None,
+            platform: "macos".into(),
+            public_key: "original".into(),
+            fingerprint: "fingerprint".into(),
+            transport_preference: TransportPreference::Lan,
+            paired_at_ms: 1,
+            last_verified_ms: 1,
+        };
+        trust.upsert(device.clone()).unwrap();
+        let original = trust.find("peer");
+        let peers = Arc::new(RwLock::new(HashMap::new()));
+        let target = || FileSendTarget {
+            peers: Arc::clone(&peers),
+            trusted: original.clone(),
+        };
+        let queued = target();
+        let peer: PeerDevice = serde_json::from_value(serde_json::json!({
+            "id": "peer", "name": "Peer", "platform": "macos", "version": "test",
+            "protocolVersion": PROTOCOL_VERSION, "minProtocolVersion": MIN_PROTOCOL_VERSION,
+            "addresses": ["192.0.2.10"], "port": 48631, "lastSeenMs": 1
+        }))
+        .unwrap();
+        peers.write().insert(peer.id.clone(), peer);
+        assert_eq!(
+            queued.resolve("peer", &trust).unwrap().0.addresses,
+            ["192.0.2.10"]
+        );
+
+        trust
+            .set_transport_preference("peer", TransportPreference::Relay)
+            .unwrap();
+        assert!(target()
+            .resolve("peer", &trust)
+            .unwrap_err()
+            .message
+            .contains("连接方式"));
+        device.public_key = "replacement".into();
+        trust.upsert(device).unwrap();
+        assert!(target()
+            .resolve("peer", &trust)
+            .unwrap_err()
+            .message
+            .contains("配对"));
+        trust.remove("peer").unwrap();
+        assert!(target()
+            .resolve("peer", &trust)
+            .unwrap_err()
+            .message
+            .contains("请先完成设备配对"));
+    }
+
+    #[tokio::test]
     async fn transfer_cancellation_wakes_without_polling() {
         let (cancel, receiver) = watch::channel(false);
         let waiter = tokio::spawn(wait_for_cancel(receiver));
@@ -3007,6 +3464,15 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
+    async fn stalled_handshake_has_its_own_deadline() {
+        let (stream, _peer) = tokio::io::duplex(1);
+        let (reader, _) = tokio::io::split(stream);
+        let mut receive = SessionReceive::Relay(reader);
+        let error = read_handshake_frame(&mut receive).await.unwrap_err();
+        assert!(error.contains("握手消息超时"));
+    }
+
+    #[tokio::test(start_paused = true)]
     async fn backpressured_frame_write_has_a_deadline() {
         let (stream, _blocked_peer) = tokio::io::duplex(1);
         let (_, writer) = tokio::io::split(stream);
@@ -3034,6 +3500,33 @@ mod tests {
         );
         assert!(message.contains("文件已校验并保存"));
         assert!(message.contains("connection reset"));
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    #[ignore = "waits past Quinn's 30-second idle timeout in real time"]
+    async fn quic_consent_survives_idle_timeout() {
+        let server = make_endpoint(0).unwrap();
+        let address = SocketAddr::from(([127, 0, 0, 1], server.local_addr().unwrap().port()));
+        let mut client = make_endpoint(0).unwrap();
+        client.set_default_client_config(insecure_quic_client_config().unwrap());
+        let connect = client.connect(address, "neloa.local").unwrap();
+        let accept = async { server.accept().await.unwrap().await.unwrap() };
+        let (outgoing, incoming) = tokio::join!(connect, accept);
+        let outgoing = outgoing.unwrap();
+        let (mut offer, mut response) = outgoing.open_bi().await.unwrap();
+        offer.write_u8(1).await.unwrap();
+        let (mut decision, mut request) = incoming.accept_bi().await.unwrap();
+        assert_eq!(request.read_u8().await.unwrap(), 1);
+
+        tokio::time::sleep(Duration::from_secs(32)).await;
+        decision.write_u8(2).await.unwrap();
+        assert_eq!(
+            timeout(CONNECT_TIMEOUT, response.read_u8())
+                .await
+                .unwrap()
+                .unwrap(),
+            2
+        );
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -3115,8 +3608,39 @@ mod tests {
     }
 
     #[test]
+    fn batch_consent_is_bound_to_identity_and_the_entire_manifest() {
+        let group = FileBatch {
+            id: Uuid::new_v4().to_string(),
+            index: 0,
+            files: ["a", "b"]
+                .into_iter()
+                .map(|name| crate::model::BatchItem {
+                    name: name.into(),
+                    size: 1,
+                })
+                .collect(),
+        };
+        let bind = |mut batch: FileBatch, key: u8, name: &str| {
+            batch.bind_to_offer(&[key; 32], "peer", name, 1).unwrap();
+            batch.id
+        };
+        let first = bind(group.clone(), 1, "a");
+        let mut second = group.clone();
+        second.index = 1;
+        assert_eq!(first, bind(second.clone(), 1, "b"));
+        assert!(!second.matches("a", 1));
+        assert!(!second.matches("b", 2));
+        assert_ne!(first, bind(group, 2, "a"));
+        second.files[0].name = "changed".into();
+        assert_ne!(first, bind(second.clone(), 1, "b"));
+        second.files[0].name = "../unsafe".into();
+        assert!(!second.matches("b", 1));
+    }
+
+    #[test]
     fn file_offer_digest_is_optional_for_streaming_capability() {
         let streaming = WireMessage::FileOffer {
+            batch: None,
             transfer_id: "streaming-transfer".into(),
             name: "archive.zip".into(),
             size: 42,
@@ -3183,6 +3707,31 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn legacy_hash_rewinds_the_open_descriptor_for_read_ahead() {
+        use std::io::{Seek, Write};
+
+        let expected = vec![0x5a; FILE_IO_BUFFER_SIZE + 17];
+        let mut file = tempfile::tempfile().unwrap();
+        file.write_all(&expected).unwrap();
+        file.rewind().unwrap();
+        let source = TransferSource::Opened(file);
+        assert!(source.local_path().is_none());
+        let mut file = open_transfer_source(source).await.unwrap();
+        let (_sender, cancel) = watch::channel(false);
+        let size = expected.len() as u64;
+        let digest = hash_file(&mut file, size, &cancel, |_, _| {})
+            .await
+            .unwrap();
+        assert_eq!(digest, hex::encode(Sha256::digest(&expected)));
+        let mut pipeline = start_file_read_ahead(file, size, cancel);
+        let mut actual = Vec::new();
+        while let Some(chunk) = pipeline.chunks.recv().await {
+            actual.extend_from_slice(&chunk.unwrap());
+        }
+        assert_eq!(actual, expected);
+    }
+
+    #[tokio::test]
     async fn read_ahead_pipeline_preserves_file_bytes() {
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("source.bin");
@@ -3191,9 +3740,10 @@ mod tests {
             .collect::<Vec<_>>();
         tokio::fs::write(&path, &expected).await.unwrap();
         let (_cancel_sender, cancel) = watch::channel(false);
-        let mut pipeline = start_file_read_ahead(path, expected.len() as u64, cancel)
+        let file = open_transfer_source(TransferSource::Path(path))
             .await
             .unwrap();
+        let mut pipeline = start_file_read_ahead(file, expected.len() as u64, cancel);
         let mut actual = Vec::new();
         while let Some(chunk) = pipeline.chunks.recv().await {
             let chunk = chunk.unwrap();
@@ -3203,11 +3753,53 @@ mod tests {
         assert_eq!(actual, expected);
     }
 
+    fn frame(data: &[u8]) -> Vec<u8> {
+        let mut storage = vec![0; CHUNK_HEADER_SIZE];
+        storage.extend_from_slice(data);
+        storage
+    }
+
+    #[tokio::test]
+    async fn short_frame_moves_without_copy_or_stale_tail() {
+        let mut buffers = SecureRecordBuffers::new();
+        buffers.payload[CHUNK_HEADER_SIZE..].fill(0x55);
+        buffers.payload[CHUNK_HEADER_SIZE] = 42;
+        let address = buffers.payload.as_ptr() as usize;
+        let spare = vec![0; FILE_CHUNK_SIZE];
+        let spare_address = spare.as_ptr() as usize;
+        let owned = buffers.take_chunk(1, Some(spare));
+        assert_eq!(owned.as_ptr() as usize, address);
+        assert_eq!(buffers.payload.as_ptr() as usize, spare_address);
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("last");
+        let mut pipeline = start_file_write_behind(File::create(&path).await.unwrap());
+        pipeline.chunks.send((0, owned)).await.unwrap();
+        let recycled = pipeline.recycled.recv().await.unwrap();
+        assert_eq!(recycled.as_ptr() as usize, address);
+        assert_eq!(pipeline.finish().await.unwrap().0, 1);
+        assert_eq!(tokio::fs::read(path).await.unwrap(), [42]);
+    }
+
+    #[tokio::test]
+    async fn write_behind_reports_flush_failure_without_repolling() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("received.part");
+        tokio::fs::write(&path, b"").await.unwrap();
+        // A read-only handle accepts a buffered chunk but fails at flush.
+        let file = File::open(&path).await.unwrap();
+        let pipeline = start_file_write_behind(file);
+        pipeline.chunks.send((0, frame(&[42]))).await.unwrap();
+        let error = pipeline.finish().await.unwrap_err();
+        assert_eq!(error.status, "failed");
+        assert!(error.message.contains("刷新接收文件失败"));
+        tokio::fs::remove_file(path).await.unwrap();
+    }
+
     #[tokio::test]
     async fn write_behind_pipeline_preserves_size_and_digest() {
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("received.part");
-        let file = OpenOptions::new()
+        let file = tokio::fs::OpenOptions::new()
             .create_new(true)
             .write(true)
             .open(&path)
@@ -3216,16 +3808,15 @@ mod tests {
         let expected = (0..(FILE_CHUNK_SIZE * 2 + 23))
             .map(|index| (index % 239) as u8)
             .collect::<Vec<_>>();
-        let mut pipeline = start_file_write_behind(file);
-        let chunks = pipeline.chunks.take().unwrap();
+        let pipeline = start_file_write_behind(file);
+        let chunks = &pipeline.chunks;
         let split = FILE_CHUNK_SIZE;
-        chunks.send((0, expected[..split].to_vec())).await.unwrap();
+        chunks.send((0, frame(&expected[..split]))).await.unwrap();
         chunks
-            .send((split as u64, expected[split..].to_vec()))
+            .send((split as u64, frame(&expected[split..])))
             .await
             .unwrap();
-        drop(chunks);
-        let (written, sha256) = pipeline.task.await.unwrap().unwrap();
+        let (written, sha256) = pipeline.finish().await.unwrap();
         assert_eq!(written, expected.len() as u64);
         assert_eq!(sha256, hex::encode(Sha256::digest(&expected)));
         assert_eq!(tokio::fs::read(path).await.unwrap(), expected);
@@ -3483,6 +4074,7 @@ mod tests {
                     .unwrap()
                 {
                     WireMessage::FileOffer {
+                        batch: _,
                         transfer_id,
                         name,
                         size,
@@ -3501,6 +4093,7 @@ mod tests {
                 &mut session.send,
                 &mut session.transport,
                 &WireMessage::FileDecision {
+                    offset: 0,
                     accepted: true,
                     reason: None,
                 },
@@ -3598,6 +4191,7 @@ mod tests {
             &mut session.send,
             &mut session.transport,
             &WireMessage::FileOffer {
+                batch: None,
                 transfer_id: transfer_id.clone(),
                 name: "report.txt".into(),
                 size: file_bytes.len() as u64,

@@ -6,6 +6,7 @@ import {
   formatTime,
   peerIsCompatible,
   platformLabel,
+  transferEta,
   transferPercent,
   transferStageLabel,
 } from "../lib/format";
@@ -15,7 +16,7 @@ import type { FileTransferProgress, PeerDevice, TransferRecord, TrustedDevice } 
 import { AliasEditorSheet } from "../ui/AliasEditorSheet";
 import { Icon } from "../ui/icons";
 import { Badge, Button, DeviceAvatar, IconButton, cx } from "../ui/kit";
-import { TRANSPORT_LABELS, TransportSelect } from "../ui/transport";
+import { LanSpeedButton, TRANSPORT_LABELS, TransportSelect } from "../ui/transport";
 
 const detailSelectId = (peerId: string) => `transport-detail-${peerId}`;
 
@@ -59,7 +60,9 @@ export function DeviceList({ app }: { app: NeloaState }) {
     const subtitle = !compatible
       ? "版本不兼容"
       : transfer
-        ? `${transfer.direction === "sent" ? "正在发送" : "正在接收"} ${transferPercent(transfer)}%`
+        ? transfer.stage === "queued" || transfer.stage === "connecting"
+          ? transferStageLabel(transfer)
+          : `${transfer.direction === "sent" ? "正在发送" : "正在接收"} ${transferPercent(transfer)}%`
         : trusted
           ? `${TRANSPORT_LABELS[app.transportPreferenceFor(peer.id)]} · 在线`
           : `${platformLabel(peer.platform)} · 未配对`;
@@ -324,6 +327,7 @@ function PeerDetail({
           </p>
         </div>
         <div className="detail-actions">
+          {trusted && compatible && <LanSpeedButton app={app} peer={peer} />}
           {trusted && compatible && (
             <TransportSelect
               app={app}
@@ -546,22 +550,28 @@ function RecentRecords({
 function DropTarget({ app, routeMissing }: { app: NeloaState; routeMissing: boolean }) {
   const busy = app.busyAction === "file";
   return (
-    <button
-      type="button"
-      className={cx("drop-target", app.fileDrop.active && "active")}
-      disabled={busy}
-      onClick={() => void app.pickFiles()}
-    >
-      <span className="drop-target-icon" aria-hidden="true"><Icon name="download" size={20} /></span>
-      <span className="drop-target-copy">
-        <strong>把文件拖到这里，或点击选择</strong>
-        <span>{routeMissing ? "发送前请先在右上角选择连接方式" : "文件会先进入待发送列表，确认后再发送"}</span>
-      </span>
-      <span className="btn btn-secondary btn-sm drop-target-cta" aria-hidden="true">
-        <Icon name="plus" size={14} />
-        选择文件
-      </span>
-    </button>
+    <div className="drop-target-row">
+      <button
+        type="button"
+        className={cx("drop-target", app.fileDrop.active && "active")}
+        disabled={busy}
+        onClick={() => void app.pickFiles()}
+      >
+        <span className="drop-target-icon" aria-hidden="true"><Icon name="download" size={20} /></span>
+        <span className="drop-target-copy">
+          <strong>拖入文件或文件夹，或点击选择文件</strong>
+          <span>{routeMissing ? "发送前请先在右上角选择连接方式" : "文件会先进入待发送列表，确认后再发送"}</span>
+        </span>
+        <span className="btn btn-secondary btn-sm drop-target-cta" aria-hidden="true">
+          <Icon name="plus" size={14} />
+          选择文件
+        </span>
+      </button>
+      <Button size="sm" disabled={busy} onClick={() => void app.pickFiles(true)}>
+        <Icon name="folder" size={14} />
+        选择文件夹
+      </Button>
+    </div>
   );
 }
 
@@ -579,6 +589,9 @@ function SendQueue({
 
   return (
     <section className="send-queue" aria-label="待发送文件">
+      {app.selectedFiles.some(file => file.folder) && (
+        <p className="detail-empty">文件夹将打包为 ZIP，包含隐藏文件。所示为打包前大小，接收方需自行解压。</p>
+      )}
       <ul>
         {app.selectedFiles.map((file) => (
           <li key={file.path}>
@@ -621,8 +634,9 @@ function TransferList({ app, transfers }: { app: NeloaState; transfers: FileTran
       {transfers.map((transfer) => {
         const percent = transferPercent(transfer);
         const stage = transferStageLabel(transfer);
-        const indeterminate = transfer.stage !== "transferring";
-        const detail = `${stage} · ${percent}% · ${formatBytes(transfer.transferred)} / ${formatBytes(transfer.size)}${
+        const indeterminate = transfer.stage !== "transferring" && transfer.stage !== "paused";
+        const eta = transferEta(transfer);
+        const detail = `${stage} · ${percent}%${eta ? ` · ${eta}` : ""} · ${formatBytes(transfer.transferred)} / ${formatBytes(transfer.size)}${
           transfer.bytesPerSecond > 0 ? ` · ${formatBytes(transfer.bytesPerSecond)}/s` : ""
         }`;
         return (
@@ -635,6 +649,13 @@ function TransferList({ app, transfers }: { app: NeloaState; transfers: FileTran
                 <strong className="truncate" title={transfer.name}>{transfer.name}</strong>
                 <span className="truncate" title={detail}>{detail}</span>
               </div>
+              {transfer.canPause && (
+                <IconButton
+                  icon={transfer.stage === "paused" ? "play" : "pause"}
+                  label={`${transfer.stage === "paused" ? "继续" : "暂停"}传输 ${transfer.name}`}
+                  onClick={() => void app.pauseTransfer(transfer.transferId, transfer.stage !== "paused")}
+                />
+              )}
               <IconButton
                 icon="close"
                 label={`取消传输 ${transfer.name}`}

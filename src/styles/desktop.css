@@ -501,7 +501,15 @@
   }
 }
 
+.drop-target-row {
+  display: flex;
+  align-items: center;
+  gap: var(--s3);
+}
+
 .drop-target {
+  flex: 1;
+  min-width: 0;
   display: flex;
   align-items: center;
   gap: var(--s3);

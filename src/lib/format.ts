@@ -83,6 +83,10 @@ export function fileTransferRecord(result: FileTransferResult): TransferRecord {
 }
 
 export function transferStageLabel(progress: FileTransferProgress): string {
+  if (progress.stage === "queued") return "排队等待发送";
+  if (progress.stage === "connecting") return "正在连接";
+  if (progress.stage === "resuming") return "核对续传数据";
+  if (progress.stage === "paused") return progress.direction === "sent" ? "已暂停" : "发送方已暂停";
   if (progress.stage === "hashing") return "计算校验值";
   if (progress.stage === "waiting") return progress.direction === "sent" ? "等待对方接受" : "准备接收";
   if (progress.stage === "verifying") return "校验并写入";
@@ -100,3 +104,16 @@ export const TRANSFER_STATUS_LABELS = {
   cancelled: "已取消",
   rejected: "被拒绝",
 } as const;
+
+/** Estimate only the payload phase. Verification and consent have no byte rate. */
+export function transferEta({ stage, transferred, size, bytesPerSecond }: FileTransferProgress): string {
+  if (stage !== "transferring" || transferred <= 0 || transferred >= size
+    || !Number.isFinite(bytesPerSecond) || bytesPerSecond <= 0) return "";
+  const seconds = Math.ceil((size - transferred) / bytesPerSecond);
+  if (!Number.isFinite(seconds) || seconds <= 0) return "";
+  if (seconds < 60) return `约剩 ${seconds} 秒`;
+  const minutes = Math.ceil(seconds / 60);
+  if (minutes < 60) return `约剩 ${minutes} 分钟`;
+  const rest = minutes % 60;
+  return `约剩 ${Math.floor(minutes / 60)} 小时${rest ? ` ${rest} 分钟` : ""}`;
+}

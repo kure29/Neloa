@@ -42,3 +42,13 @@ npm run tauri dev
 
 - [Windows 安装程序](/build/windows) — 使用 GitHub Actions 或在 Windows 本机构建 NSIS 安装程序。
 - [Android 与 iOS](/build/mobile) — 签名配置、真机构建与真机验收顺序。
+
+## 比较传输吞吐量
+
+在同一台电脑上，分别检出要比较的提交，关闭其他占用 CPU 或网络的任务，然后在仓库根目录执行以下命令。
+
+```sh
+cargo test --manifest-path src-tauri/Cargo.toml --release --lib lan_throughput_loopback -- --nocapture
+```
+
+测试通过本机回环地址建立一条 QUIC 连接，预热一次，再测量 7 次，每次使用独立的 Noise 会话发送 12 MiB，等对端确认后计算速度。比较中位数，同时留意最小值和最大值的波动。计时不含建连、握手、文件读写和整文件校验。实际局域网速度还受无线信号及对端设备性能影响。调试构建只运行一次以验证通信流程。

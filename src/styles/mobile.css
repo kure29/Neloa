@@ -342,7 +342,7 @@
   bottom: auto;
   left: var(--s3);
   width: auto;
-  max-height: calc(100dvh - var(--header-h) - var(--tabbar-h) - var(--s4));
+  max-height: min(50dvh, calc(100dvh - var(--header-h) - var(--tabbar-h) - var(--s4)));
 }
 
 .shell-mobile .transfer-tray-more {

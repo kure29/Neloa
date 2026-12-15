@@ -48,6 +48,7 @@ export interface DiscoverySnapshot {
 }
 
 export interface SelectedFile {
+  folder?: boolean;
   path: string;
   name: string;
   size: number;
@@ -68,9 +69,19 @@ export interface TransferRecord {
 }
 
 export type FileTransferStatus = "completed" | "failed" | "cancelled" | "rejected";
-export type FileTransferStage = "hashing" | "waiting" | "transferring" | "verifying";
+export type FileTransferStage = "queued" | "connecting" | "resuming" | "paused" | "hashing" | "waiting" | "transferring" | "verifying";
+
+export interface FileBatch {
+  id: string;
+  index: number;
+  files: Pick<SelectedFile, "name" | "size">[];
+}
 
 export interface FileOffer {
+  destination: string;
+  availableBytes?: number | null;
+  resumable?: boolean;
+  batch?: FileBatch | null;
   transferId: string;
   peerId: string;
   peerName: string;
@@ -86,6 +97,7 @@ export interface FileTransferProgress {
   name: string;
   direction: "sent" | "received";
   stage: FileTransferStage;
+  canPause?: boolean;
   transferred: number;
   size: number;
   bytesPerSecond: number;

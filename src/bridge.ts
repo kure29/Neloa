@@ -10,6 +10,7 @@ import type {
   ClipboardSyncEvent,
   DiagnosticsSnapshot,
   DiscoverySnapshot,
+  FileBatch,
   FileOffer,
   FileTransferProgress,
   FileTransferResult,
@@ -449,6 +450,11 @@ export async function decidePairing(sessionId: string, accepted: boolean): Promi
   await invoke("decide_pairing", { sessionId, accepted });
 }
 
+export async function measureLan(peerId: string): Promise<number> {
+  if (!isDesktopRuntime) throw new Error("请在 Neloa 客户端中测速");
+  return invoke<number>("measure_lan", { peerId });
+}
+
 export async function sendTestMessage(peerId: string, text: string): Promise<TestMessageEvent> {
   if (!isDesktopRuntime) {
     const trusted = previewTrustedDevices.find((device) => device.id === peerId);
@@ -527,7 +533,7 @@ export async function onWindowMaximizedChange(
   return appWindow.onResized(() => void publish());
 }
 
-export async function startFileTransfer(peerId: string, path: string): Promise<string> {
+export async function startFileTransfer(peerId: string, path: string, batch?: FileBatch, folder = false): Promise<string> {
   if (!isDesktopRuntime) {
     const trusted = previewTrustedDevices.find((device) => device.id === peerId);
     if (!trusted) throw new Error("请先完成设备配对");
@@ -576,12 +582,17 @@ export async function startFileTransfer(peerId: string, path: string): Promise<s
     });
     return transferId;
   }
-  return invoke<string>("start_file_transfer", { peerId, path });
+  return invoke<string>("start_file_transfer", { peerId, path, batch, folder });
 }
 
 export async function decideFileOffer(transferId: string, accepted: boolean): Promise<void> {
   if (!isDesktopRuntime) return;
   await invoke("decide_file_offer", { transferId, accepted });
+}
+
+export async function setFilePaused(transferId: string, paused: boolean): Promise<boolean> {
+  if (!isDesktopRuntime) return false;
+  return invoke<boolean>("set_file_paused", { transferId, paused });
 }
 
 export async function cancelFileTransfer(transferId: string): Promise<boolean> {
@@ -630,6 +641,7 @@ export async function onFileOffer(callback: (offer: FileOffer) => void): Promise
   if (isDesktopRuntime || query.get("demo") !== "incoming") return unlisten;
 
   const timer = window.setTimeout(() => callback({
+    destination: "Downloads/Neloa",
     transferId: crypto.randomUUID(),
     peerId: previewPlatform() === "windows" ? "preview-mac" : "preview-windows",
     peerName: previewPlatform() === "windows" ? "MacBook Pro M3" : "Surface Laptop",
@@ -671,7 +683,7 @@ export async function inspectFilePaths(paths: string[]): Promise<FileInspectionR
   };
 }
 
-export async function chooseFiles(): Promise<FileInspectionResult | null> {
+export async function chooseFiles(folder = false): Promise<FileInspectionResult | null> {
   if (!isDesktopRuntime) {
     return {
       files: [
@@ -689,6 +701,10 @@ export async function chooseFiles(): Promise<FileInspectionResult | null> {
       rejected: 0,
       omitted: 0,
     };
+  }
+  if (folder) {
+    const path = await open({ directory: true, multiple: false, title: "选择文件夹，将打包为 ZIP 发送" });
+    return path ? inspectFilePaths([path]) : null;
   }
   const selection = await open({
     multiple: true,
@@ -723,4 +739,9 @@ export async function revealFileInFolder(path: string): Promise<void> {
 export async function startWindowDragging(): Promise<void> {
   if (!isDesktopRuntime) return;
   await getCurrentWindow().startDragging();
+}
+
+export async function receiveDirectory(action: "get" | "choose" | "reset"): Promise<{path: string; custom: boolean}> {
+  if (!isDesktopRuntime) return {path: "Downloads/Neloa", custom: false};
+  return invoke("receive_directory", { action });
 }

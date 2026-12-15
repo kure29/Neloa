@@ -27,6 +27,8 @@ export type IconName =
   | "scan"
   | "plus"
   | "close"
+  | "pause"
+  | "play"
   | "check"
   | "sent"
   | "received"
@@ -171,6 +173,8 @@ const PATHS: Record<IconName, ReactNode> = {
     </>
   ),
   plus: <path d="M10 4.5v11M4.5 10h11" />,
+  pause: <path d="M7 5v10M13 5v10" />,
+  play: <path d="M6 4l10 6-10 6z" />,
   close: <path d="M5.2 5.2l9.6 9.6M14.8 5.2l-9.6 9.6" />,
   check: <path d="M4.5 10.4l3.6 3.6 7.4-8" />,
   sent: (

@@ -3,6 +3,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   beginPairing,
   cancelFileTransfer,
+  setFilePaused,
   chooseFiles,
   decideFileOffer,
   decidePairing,
@@ -177,6 +178,19 @@ export function useNeloa() {
       }
     }
   }, [history, showToast]);
+
+  // Rust binds the key to the authenticated sender and the exact manifest.
+  const decisions = useRef(new Map<string, { accepted: boolean; expires: number; remaining: Set<number> }>());
+  const decideBatchItem = useCallback((offer: FileOffer) => {
+    const batch = offer.batch;
+    if (!batch) return false;
+    const key = JSON.stringify([batch.id, offer.destination]);
+    const decision = decisions.current.get(key);
+    if (!decision || decision.expires <= Date.now() || !decision.remaining.delete(batch.index)) return false;
+    if (!decision.remaining.size) decisions.current.delete(key);
+    void decideFileOffer(offer.transferId, decision.accepted).catch(error => showToast(errorMessage(error), "warn"));
+    return true;
+  }, [showToast]);
 
   const replaceSelectedFiles = useCallback((files: SelectedFile[]) => {
     selectedFilesRef.current = files;
@@ -396,7 +410,7 @@ export function useNeloa() {
         }
       }),
       onFileOffer((offer) => {
-        if (!disposed) setFileOffers((current) => [...current, offer]);
+        if (!disposed && !decideBatchItem(offer)) setFileOffers((current) => [...current, offer]);
       }),
       onFileTransferProgress((progress) => {
         if (!disposed) {
@@ -429,7 +443,7 @@ export function useNeloa() {
       cleanups.forEach((stop) => stop());
       window.clearTimeout(toastTimer.current);
     };
-  }, [refreshDiscovery, refreshSecurity, showToast]);
+  }, [refreshDiscovery, refreshSecurity, showToast, decideBatchItem]);
 
   useEffect(() => {
     if (view === "settings") void refreshDiagnostics();
@@ -487,8 +501,8 @@ export function useNeloa() {
     [selectedPeerForAction, selectedPeerTrusted, selectedFiles, busyAction, selectedTransportPreference],
   );
 
-  const pickFiles = useCallback(async () => {
-    const selection = await chooseFiles();
+  const pickFiles = useCallback(async (folder = false) => {
+    const selection = await chooseFiles(folder);
     if (!selection) {
       if (!isDesktopRuntime) showToast("桌面应用中会打开系统文件选择器");
       return;
@@ -583,11 +597,18 @@ export function useNeloa() {
     const startedPaths = new Set<string>();
     let lastError = "";
     try {
-      for (const file of files) {
+      // Folder sizes are estimates until ZIP finalization. Never authorize an estimated manifest.
+      const manifest = files.length > 1 && !files.some(file => file.folder)
+        ? {
+            id: Array.from(crypto.getRandomValues(new Uint8Array(16)), b => b.toString(16).padStart(2, "0")).join(""),
+            files: files.map(({ name, size }) => ({ name, size })),
+          }
+        : undefined;
+      for (const [index, file] of files.entries()) {
         try {
           // Progress and terminal events own transfer state: they can arrive
           // before this command response, including for an immediate failure.
-          await startFileTransfer(peerId, file.path);
+          await startFileTransfer(peerId, file.path, manifest && { ...manifest, index }, file.folder);
           startedPaths.add(file.path);
         } catch (error) {
           lastError = errorMessage(error);
@@ -664,6 +685,21 @@ export function useNeloa() {
   const submitFileOffer = useCallback(async (accepted: boolean) => {
     const offer = fileOffers[0];
     if (!offer) return;
+    if (offer.batch) {
+      const { id, files } = offer.batch;
+      const now = Date.now();
+      for (const [key, value] of decisions.current) {
+        if (value.expires <= now) decisions.current.delete(key);
+      }
+      if (decisions.current.size >= 64) decisions.current.clear();
+      decisions.current.set(JSON.stringify([id, offer.destination]), {
+        accepted, expires: now + 30 * 60_000, remaining: new Set(files.map((_, i) => i)),
+      });
+      const handled = new Set(fileOffers.filter(item => item.batch?.id === id && item.destination === offer.destination && decideBatchItem(item))
+        .map(item => item.transferId));
+      setFileOffers(current => current.filter(item => !handled.has(item.transferId)));
+      return;
+    }
     try {
       await decideFileOffer(offer.transferId, accepted);
       setFileOffers((current) => current.filter((item) => item.transferId !== offer.transferId));
@@ -673,7 +709,15 @@ export function useNeloa() {
     } catch (error) {
       showToast(errorMessage(error), "danger");
     }
-  }, [fileOffers, showToast]);
+  }, [fileOffers, showToast, decideBatchItem]);
+
+  const pauseTransfer = useCallback(async (transferId: string, paused: boolean) => {
+    try {
+      if (!await setFilePaused(transferId, paused)) showToast("该传输已结束", "neutral");
+    } catch (error) {
+      showToast(errorMessage(error), "danger");
+    }
+  }, [showToast]);
 
   const cancelTransfer = useCallback(async (transferId: string) => {
     try {
@@ -849,8 +893,11 @@ export function useNeloa() {
     submitPairing,
     fileOffers,
     submitFileOffer,
-    transfers: Object.values(fileTransfers),
+    transfers: Object.values(fileTransfers).sort(
+      (a, b) => Number(a.stage === "queued") - Number(b.stage === "queued"),
+    ),
     cancelTransfer,
+    pauseTransfer,
     history,
     retryTransfer,
     revealHistoryItem,
