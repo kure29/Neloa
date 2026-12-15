@@ -1176,6 +1176,15 @@ async fn decide_file_offer(
 }
 
 #[tauri::command(rename_all = "camelCase")]
+fn set_file_paused(
+    transfer_id: String,
+    paused: bool,
+    controls: tauri::State<'_, network::pause::Controls>,
+) -> bool {
+    controls.set(&transfer_id, paused)
+}
+
+#[tauri::command(rename_all = "camelCase")]
 async fn cancel_file_transfer(
     transfer_id: String,
     state: tauri::State<'_, AppState>,
@@ -1573,6 +1582,7 @@ pub fn run() {
             start_file_transfer,
             decide_file_offer,
             cancel_file_transfer,
+            set_file_paused,
             revoke_trusted_device,
             inspect_file,
             receive_directory::receive_directory,

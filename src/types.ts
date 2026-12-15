@@ -69,7 +69,7 @@ export interface TransferRecord {
 }
 
 export type FileTransferStatus = "completed" | "failed" | "cancelled" | "rejected";
-export type FileTransferStage = "queued" | "connecting" | "resuming" | "hashing" | "waiting" | "transferring" | "verifying";
+export type FileTransferStage = "queued" | "connecting" | "resuming" | "paused" | "hashing" | "waiting" | "transferring" | "verifying";
 
 export interface FileBatch {
   id: string;
@@ -97,6 +97,7 @@ export interface FileTransferProgress {
   name: string;
   direction: "sent" | "received";
   stage: FileTransferStage;
+  canPause?: boolean;
   transferred: number;
   size: number;
   bytesPerSecond: number;
