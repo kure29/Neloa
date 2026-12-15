@@ -115,6 +115,7 @@ pub(crate) struct DiscoverySnapshot {
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct SelectedFile {
+    pub folder: bool,
     pub path: String,
     pub name: String,
     pub size: u64,

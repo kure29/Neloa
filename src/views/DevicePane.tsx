@@ -333,9 +333,12 @@ function DropTarget({ app, routeMissing }: { app: NeloaState; routeMissing: bool
     <div className={cx("drop-target", app.fileDrop.active && "active")}>
       <span className="drop-target-icon" aria-hidden="true"><Icon name="download" size={20} /></span>
       <div className="drop-target-copy">
-        <strong>把文件拖到这里</strong>
+        <strong>拖入文件或文件夹</strong>
         <span>{routeMissing ? "发送前请先在右上角选择连接方式" : "文件会先进入待发送列表，确认后再发送"}</span>
       </div>
+      <Button size="sm" disabled={app.busyAction === "file"} onClick={() => void app.pickFiles(true)}>
+        选择文件夹
+      </Button>
       <Button size="sm" disabled={app.busyAction === "file"} onClick={() => void app.pickFiles()}>
         <Icon name="plus" size={14} />
         选择文件
@@ -358,6 +361,9 @@ function SendQueue({
 
   return (
     <section className="send-queue" aria-label="待发送文件">
+      {app.selectedFiles.some(file => file.folder) && (
+        <p className="detail-empty">文件夹将打包为 ZIP，包含隐藏文件。所示为打包前大小，接收方需自行解压。</p>
+      )}
       <ul>
         {app.selectedFiles.map((file) => (
           <li key={file.path}>

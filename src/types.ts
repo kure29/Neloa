@@ -48,6 +48,7 @@ export interface DiscoverySnapshot {
 }
 
 export interface SelectedFile {
+  folder?: boolean;
   path: string;
   name: string;
   size: number;

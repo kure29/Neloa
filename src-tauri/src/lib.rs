@@ -33,6 +33,8 @@ mod android_source;
 mod bluetooth;
 mod clipboard;
 mod device_settings;
+#[cfg(desktop)]
+mod folder;
 mod identity;
 mod model;
 mod network;
@@ -137,7 +139,7 @@ struct AppState {
 
 enum TransferSource {
     Path(PathBuf),
-    #[cfg(any(target_os = "android", test))]
+    #[cfg(any(desktop, target_os = "android", test))]
     Opened(fs::File),
 }
 
@@ -145,7 +147,7 @@ impl TransferSource {
     fn local_path(&self) -> Option<PathBuf> {
         match self {
             Self::Path(path) => Some(path.clone()),
-            #[cfg(any(target_os = "android", test))]
+            #[cfg(any(desktop, target_os = "android", test))]
             Self::Opened(_) => None,
         }
     }
@@ -1138,6 +1140,7 @@ async fn start_file_transfer(
     app: tauri::AppHandle,
     peer_id: String,
     path: String,
+    folder: Option<bool>,
     batch: Option<model::FileBatch>,
     state: tauri::State<'_, AppState>,
 ) -> Result<String, String> {
@@ -1145,7 +1148,7 @@ async fn start_file_transfer(
     let network = state.network.clone();
     let app_for_prepare = app.clone();
     let mut prepared = tauri::async_runtime::spawn_blocking(move || {
-        prepare_transfer_source(&app_for_prepare, &path)
+        prepare_transfer_source(&app_for_prepare, &path, folder.unwrap_or(false))
     })
     .await
     .map_err(|error| format!("准备待发送文件失败：{error}"))??;
@@ -1259,6 +1262,7 @@ fn inspect_selected_file(app: &tauri::AppHandle, path: &str) -> Result<SelectedF
     if matches!(&file_path, FilePath::Url(url) if url.scheme() == "content") {
         let asset = android_source::open(app, path)?;
         return Ok(SelectedFile {
+            folder: false,
             path: path.to_string(),
             name,
             size: asset.size(),
@@ -1270,10 +1274,20 @@ fn inspect_selected_file(app: &tauri::AppHandle, path: &str) -> Result<SelectedF
     let local_path = local_file_path(file_path)?;
     let metadata =
         fs::metadata(&local_path).map_err(|error| format!("无法读取文件信息：{error}"))?;
+    #[cfg(desktop)]
+    if metadata.is_dir() {
+        return Ok(SelectedFile {
+            path: path.to_string(),
+            folder: true,
+            name: format!("{name}.zip"),
+            size: folder::size(&local_path).map_err(|e| format!("无法读取文件夹：{e}"))?,
+        });
+    }
     if !metadata.is_file() {
-        return Err("暂不支持发送文件夹，请选择一个或多个文件".into());
+        return Err("请选择普通文件".into());
     }
     Ok(SelectedFile {
+        folder: false,
         path: path.to_string(),
         name,
         size: metadata.len(),
@@ -1283,6 +1297,7 @@ fn inspect_selected_file(app: &tauri::AppHandle, path: &str) -> Result<SelectedF
 fn prepare_transfer_source(
     app: &tauri::AppHandle,
     path: &str,
+    folder: bool,
 ) -> Result<PreparedTransferSource, String> {
     let file_path: FilePath = path.parse().expect("FilePath parsing is infallible");
     let name = safe_selected_file_name(&file_path);
@@ -1308,6 +1323,21 @@ fn prepare_transfer_source(
     #[cfg(not(target_os = "android"))]
     let _ = app;
     let source = local_file_path(file_path)?;
+    if folder {
+        #[cfg(desktop)]
+        {
+            let (file, size) =
+                folder::archive(&source).map_err(|e| format!("无法打包文件夹：{e}"))?;
+            return Ok(PreparedTransferSource {
+                batch: None,
+                source: TransferSource::Opened(file),
+                name: format!("{name}.zip"),
+                size,
+            });
+        }
+        #[cfg(mobile)]
+        return Err("请在桌面端发送文件夹".into());
+    }
     let metadata =
         fs::metadata(&source).map_err(|error| format!("无法读取待发送文件信息：{error}"))?;
     if !metadata.is_file() {
