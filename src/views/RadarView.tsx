@@ -58,7 +58,7 @@ export function RadarView({ app }: { app: NeloaState }) {
               : app.discovery.active
                 ? "正在查找附近和中继设备"
                 : "正在启动设备发现"}
-          aside={(
+          aside={(app.shell !== "mobile" || Boolean(app.discovery.error)) ? (
             <span
               className={cx("discovery-state", `tone-${discoveryTone}`, discoveryLive && "live")}
               aria-hidden="true"
@@ -66,7 +66,7 @@ export function RadarView({ app }: { app: NeloaState }) {
               <span className="discovery-state-dot" />
               {discoveryLabel}
             </span>
-          )}
+          ) : undefined}
         />
 
         {peers.length > 0 ? (
@@ -106,6 +106,7 @@ export function RadarView({ app }: { app: NeloaState }) {
                       platform={peer.platform}
                       size={44}
                       online
+                      trusted={trusted}
                       incompatible={!compatible}
                     />
                     <span className="peer-row-copy">

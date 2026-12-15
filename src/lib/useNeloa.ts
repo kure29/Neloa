@@ -62,6 +62,12 @@ import {
   saveTransferHistory,
 } from "./historyStorage";
 import { resolvePrimaryAction } from "./primaryAction";
+import {
+  applyThemePreference,
+  loadThemePreference,
+  saveThemePreference,
+  type ThemePreference,
+} from "./theme";
 
 export type ViewName = "radar" | "history" | "settings";
 export type BusyAction = "pair" | "file" | "clipboard" | "deviceName" | "alias" | "route" | "relay" | "diagnostics" | null;
@@ -132,8 +138,19 @@ export function useNeloa() {
   const [toast, setToast] = useState("");
   const [toastTone, setToastTone] = useState<ToastTone>("neutral");
   const [history, setHistory] = useState<TransferRecord[]>(loadTransferHistory);
+  const [theme, setThemeState] = useState<ThemePreference>(loadThemePreference);
   const toastTimer = useRef<number | undefined>(undefined);
   const historyStorageFailed = useRef(false);
+
+  const setTheme = useCallback((next: ThemePreference) => {
+    setThemeState(next);
+    saveThemePreference(next);
+    applyThemePreference(next);
+  }, []);
+
+  useEffect(() => {
+    applyThemePreference(theme);
+  }, [theme]);
 
   const dismissToast = useCallback(() => {
     window.clearTimeout(toastTimer.current);
@@ -432,16 +449,6 @@ export function useNeloa() {
     if (view === "settings") void refreshDiagnostics();
   }, [view, refreshDiagnostics]);
 
-  useEffect(() => {
-    if (selectedPeerId && !discovery.peers.some((peer) => peer.id === selectedPeerId)) {
-      setSelectedPeerId(null);
-    }
-  }, [discovery.peers, selectedPeerId]);
-
-  const selectedPeer = useMemo(
-    () => discovery.peers.find((peer) => peer.id === selectedPeerId) ?? null,
-    [discovery.peers, selectedPeerId],
-  );
   const trustedDevicesById = useMemo(
     () => new Map(security.trustedDevices.map((device) => [device.id, device])),
     [security.trustedDevices],
@@ -449,6 +456,25 @@ export function useNeloa() {
   const trustedIds = useMemo(
     () => new Set(trustedDevicesById.keys()),
     [trustedDevicesById],
+  );
+
+  useEffect(() => {
+    if (
+      selectedPeerId
+      && !discovery.peers.some((peer) => peer.id === selectedPeerId)
+      && !trustedIds.has(selectedPeerId)
+    ) {
+      setSelectedPeerId(null);
+    }
+  }, [discovery.peers, selectedPeerId, trustedIds]);
+
+  const selectedPeer = useMemo(
+    () => discovery.peers.find((peer) => peer.id === selectedPeerId) ?? null,
+    [discovery.peers, selectedPeerId],
+  );
+  const selectedTrustedDevice = useMemo(
+    () => (selectedPeerId ? trustedDevicesById.get(selectedPeerId) ?? null : null),
+    [selectedPeerId, trustedDevicesById],
   );
   const selectedPeerTrusted = selectedPeer ? trustedIds.has(selectedPeer.id) : false;
   const transportPreferenceFor = useCallback((peerId: string): TransportPreference => (
@@ -461,6 +487,7 @@ export function useNeloa() {
     const alias = trustedDevicesById.get(selectedPeer.id)?.alias?.trim();
     return alias ? { ...selectedPeer, name: alias } : selectedPeer;
   }, [selectedPeer, trustedDevicesById]);
+  const selectedTransportPreference = selectedPeer ? transportPreferenceFor(selectedPeer.id) : undefined;
 
   const primaryAction = useMemo(
     () => resolvePrimaryAction({
@@ -469,8 +496,9 @@ export function useNeloa() {
       files: selectedFiles,
       busyPairing: busyAction === "pair",
       busyFile: busyAction === "file",
+      transportPreference: selectedTransportPreference,
     }),
-    [selectedPeerForAction, selectedPeerTrusted, selectedFiles, busyAction],
+    [selectedPeerForAction, selectedPeerTrusted, selectedFiles, busyAction, selectedTransportPreference],
   );
 
   const pickFiles = useCallback(async (folder = false) => {
@@ -850,6 +878,7 @@ export function useNeloa() {
     selectedPeerId,
     setSelectedPeerId,
     selectedPeer,
+    selectedTrustedDevice,
     selectedPeerTrusted,
     trustedDevicesById,
     trustedIds,
@@ -889,6 +918,8 @@ export function useNeloa() {
     configureDeviceName,
     renameTrustedDevice,
     configureRelay,
+    theme,
+    setTheme,
   };
 }
 

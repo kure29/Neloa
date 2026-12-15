@@ -23,6 +23,8 @@
   --paper-1: #ffffff;
   --paper-2: #f2f2f7;
   --paper-3: #e5e5ea;
+  --sidebar-bg: #ebebf0;
+  --segment-active-bg: var(--paper-1);
 
   --line: #e5e5ea;
   --line-strong: #d1d1d6;
@@ -122,12 +124,18 @@
   color-scheme: light dark;
 }
 
+:root[data-theme="light"] {
+  color-scheme: light;
+}
+
 @media (prefers-color-scheme: dark) {
-  :root {
+  :root:not([data-theme="light"]) {
     --paper-0: #000000;
     --paper-1: #1c1c1e;
     --paper-2: #2c2c2e;
     --paper-3: #3a3a3c;
+    --sidebar-bg: #111113;
+    --segment-active-bg: var(--paper-3);
 
     --line: #38383a;
     --line-strong: #48484a;
@@ -174,6 +182,62 @@
     --elev-3: 0 28px 70px rgba(0, 0, 0, 0.6);
     --scrim: rgba(0, 0, 0, 0.55);
   }
+}
+
+:root[data-theme="dark"] {
+  --paper-0: #000000;
+  --paper-1: #1c1c1e;
+  --paper-2: #2c2c2e;
+  --paper-3: #3a3a3c;
+  --sidebar-bg: #111113;
+  --segment-active-bg: var(--paper-3);
+
+  --line: #38383a;
+  --line-strong: #48484a;
+
+  --ink: #ffffff;
+  --ink-2: #d1d1d6;
+  --ink-3: #98989f;
+
+  --primary: #0071e3;
+  --primary-strong: #0a84ff;
+  --on-primary: #ffffff;
+
+  --accent: #409cff;
+  --accent-strong: #64b0ff;
+  --on-accent: #001a33;
+  --accent-soft: #0d2847;
+  --accent-line: #1f4f85;
+
+  --relay: #da8fff;
+  --relay-soft: #2e1838;
+
+  --ok: #30d158;
+  --ok-soft: #0f2e19;
+  --warn: #ffb340;
+  --warn-soft: #33240a;
+  --danger: #ff6961;
+  --danger-soft: #3a1416;
+
+  --platform-apple: #ffffff;
+  --platform-windows: #6cc0ff;
+  --platform-android: #7fd19c;
+  --platform-linux: #ffffff;
+  --platform-debian: #ff7aa2;
+  --platform-ubuntu: #ff9a6c;
+  --platform-fedora: #8ab4f8;
+  --platform-arch: #67d0f1;
+  --platform-manjaro: #7fd1a0;
+  --platform-opensuse: #a3d977;
+  --platform-linuxmint: #a3d977;
+  --platform-redhat: #ff8a8f;
+
+  --elev-1: 0 1px 2px rgba(0, 0, 0, 0.32);
+  --elev-2: 0 10px 28px rgba(0, 0, 0, 0.45);
+  --elev-3: 0 28px 70px rgba(0, 0, 0, 0.6);
+  --scrim: rgba(0, 0, 0, 0.55);
+
+  color-scheme: dark;
 }
 
 /* Touch targets and reading distance both want a step up. */
