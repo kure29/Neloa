@@ -10,6 +10,7 @@ import type {
   ClipboardSyncEvent,
   DiagnosticsSnapshot,
   DiscoverySnapshot,
+  FileBatch,
   FileOffer,
   FileTransferProgress,
   FileTransferResult,
@@ -527,7 +528,7 @@ export async function onWindowMaximizedChange(
   return appWindow.onResized(() => void publish());
 }
 
-export async function startFileTransfer(peerId: string, path: string): Promise<string> {
+export async function startFileTransfer(peerId: string, path: string, batch?: FileBatch): Promise<string> {
   if (!isDesktopRuntime) {
     const trusted = previewTrustedDevices.find((device) => device.id === peerId);
     if (!trusted) throw new Error("请先完成设备配对");
@@ -576,7 +577,7 @@ export async function startFileTransfer(peerId: string, path: string): Promise<s
     });
     return transferId;
   }
-  return invoke<string>("start_file_transfer", { peerId, path });
+  return invoke<string>("start_file_transfer", { peerId, path, batch });
 }
 
 export async function decideFileOffer(transferId: string, accepted: boolean): Promise<void> {

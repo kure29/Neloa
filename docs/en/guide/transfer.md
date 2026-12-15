@@ -15,7 +15,7 @@ The line above the send button tells you what this step will actually do, for ex
 
 ## Receiving
 
-The receiving side never saves anything automatically. Every incoming file shows a confirmation surface with:
+The receiving side never saves anything automatically. When both devices support batch consent, review the names, sizes and total before accepting or rejecting the entire batch. The decision covers each listed item once and expires after 30 minutes. Older devices still prompt for each file. Single-file offers show the following details.
 
 - the sending device's name
 - the file name and size

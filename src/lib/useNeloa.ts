@@ -161,6 +161,18 @@ export function useNeloa() {
     }
   }, [history, showToast]);
 
+  // Rust binds the key to the authenticated sender and the exact manifest.
+  const decisions = useRef(new Map<string, { accepted: boolean; expires: number; remaining: Set<number> }>());
+  const decideBatchItem = useCallback((offer: FileOffer) => {
+    const batch = offer.batch;
+    if (!batch) return false;
+    const decision = decisions.current.get(batch.id);
+    if (!decision || decision.expires <= Date.now() || !decision.remaining.delete(batch.index)) return false;
+    if (!decision.remaining.size) decisions.current.delete(batch.id);
+    void decideFileOffer(offer.transferId, decision.accepted).catch(error => showToast(errorMessage(error), "warn"));
+    return true;
+  }, [showToast]);
+
   const replaceSelectedFiles = useCallback((files: SelectedFile[]) => {
     selectedFilesRef.current = files;
     setSelectedFiles(files);
@@ -379,7 +391,7 @@ export function useNeloa() {
         }
       }),
       onFileOffer((offer) => {
-        if (!disposed) setFileOffers((current) => [...current, offer]);
+        if (!disposed && !decideBatchItem(offer)) setFileOffers((current) => [...current, offer]);
       }),
       onFileTransferProgress((progress) => {
         if (!disposed) {
@@ -412,7 +424,7 @@ export function useNeloa() {
       cleanups.forEach((stop) => stop());
       window.clearTimeout(toastTimer.current);
     };
-  }, [refreshDiscovery, refreshSecurity, showToast]);
+  }, [refreshDiscovery, refreshSecurity, showToast, decideBatchItem]);
 
   useEffect(() => {
     if (view === "settings") void refreshDiagnostics();
@@ -555,11 +567,17 @@ export function useNeloa() {
     const startedPaths = new Set<string>();
     let lastError = "";
     try {
-      for (const file of files) {
+      const manifest = files.length > 1
+        ? {
+            id: Array.from(crypto.getRandomValues(new Uint8Array(16)), b => b.toString(16).padStart(2, "0")).join(""),
+            files: files.map(({ name, size }) => ({ name, size })),
+          }
+        : undefined;
+      for (const [index, file] of files.entries()) {
         try {
           // Progress and terminal events own transfer state: they can arrive
           // before this command response, including for an immediate failure.
-          await startFileTransfer(peerId, file.path);
+          await startFileTransfer(peerId, file.path, manifest && { ...manifest, index });
           startedPaths.add(file.path);
         } catch (error) {
           lastError = errorMessage(error);
@@ -636,6 +654,21 @@ export function useNeloa() {
   const submitFileOffer = useCallback(async (accepted: boolean) => {
     const offer = fileOffers[0];
     if (!offer) return;
+    if (offer.batch) {
+      const { id, files } = offer.batch;
+      const now = Date.now();
+      for (const [key, value] of decisions.current) {
+        if (value.expires <= now) decisions.current.delete(key);
+      }
+      if (decisions.current.size >= 64) decisions.current.clear();
+      decisions.current.set(id, {
+        accepted, expires: now + 30 * 60_000, remaining: new Set(files.map((_, i) => i)),
+      });
+      const handled = new Set(fileOffers.filter(item => item.batch?.id === id && decideBatchItem(item))
+        .map(item => item.transferId));
+      setFileOffers(current => current.filter(item => !handled.has(item.transferId)));
+      return;
+    }
     try {
       await decideFileOffer(offer.transferId, accepted);
       setFileOffers((current) => current.filter((item) => item.transferId !== offer.transferId));
@@ -645,7 +678,7 @@ export function useNeloa() {
     } catch (error) {
       showToast(errorMessage(error), "danger");
     }
-  }, [fileOffers, showToast]);
+  }, [fileOffers, showToast, decideBatchItem]);
 
   const cancelTransfer = useCallback(async (transferId: string) => {
     try {

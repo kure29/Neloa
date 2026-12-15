@@ -151,6 +151,7 @@ impl TransferSource {
 }
 
 struct PreparedTransferSource {
+    batch: Option<model::FileBatch>,
     source: TransferSource,
     name: String,
     size: u64,
@@ -1136,12 +1137,13 @@ async fn start_file_transfer(
     app: tauri::AppHandle,
     peer_id: String,
     path: String,
+    batch: Option<model::FileBatch>,
     state: tauri::State<'_, AppState>,
 ) -> Result<String, String> {
     let peer = find_peer(&state, &peer_id)?;
     let network = state.network.clone();
     let app_for_prepare = app.clone();
-    let prepared = tauri::async_runtime::spawn_blocking(move || {
+    let mut prepared = tauri::async_runtime::spawn_blocking(move || {
         prepare_transfer_source(&app_for_prepare, &path)
     })
     .await
@@ -1149,6 +1151,7 @@ async fn start_file_transfer(
 
     #[cfg(target_os = "ios")]
     let sandbox_copy = prepared.source.local_path();
+    prepared.batch = batch;
     let result = network.start_file_transfer(peer, prepared);
     #[cfg(target_os = "ios")]
     if result.is_err() {
@@ -1294,6 +1297,7 @@ fn prepare_transfer_source(
             .prepare(&cache)
             .map_err(|error| format!("无法准备 Android 文件：{error}"))?;
         return Ok(PreparedTransferSource {
+            batch: None,
             source: TransferSource::Opened(file),
             name,
             size,
@@ -1309,6 +1313,7 @@ fn prepare_transfer_source(
         return Err("只能发送单个普通文件".to_string());
     }
     Ok(PreparedTransferSource {
+        batch: None,
         source: TransferSource::Path(source),
         name,
         size: metadata.len(),

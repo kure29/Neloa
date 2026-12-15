@@ -53,6 +53,8 @@ export function PairingSheet({ app }: { app: NeloaState }) {
 export function FileOfferSheet({ app }: { app: NeloaState }) {
   const offer = app.fileOffers[0];
   if (!offer) return null;
+  const files = offer.batch?.files ?? [offer];
+  const other = app.fileOffers.filter(item => item !== offer && (!offer.batch || item.batch?.id !== offer.batch.id)).length;
 
   return (
     <Sheet labelledBy="offer-title" className="sheet-offer">
@@ -61,17 +63,23 @@ export function FileOfferSheet({ app }: { app: NeloaState }) {
           <Icon name="download" size={20} />
         </span>
         <div>
-          <h2 id="offer-title">{offer.peerName} 想发送文件</h2>
+          <h2 id="offer-title">{offer.peerName} 想发送{offer.batch ? ` ${files.length} 个文件` : "文件"}</h2>
           <p>接受后保存到下载目录的 Neloa 文件夹；校验通过前不会出现最终文件。</p>
-          {app.fileOffers.length > 1 && (
+          {other > 0 && (
             <p className="offer-queue-status" role="status">
-              另有 {app.fileOffers.length - 1} 个文件请求等待处理
+              另有 {other} 个文件请求等待处理
             </p>
           )}
         </div>
       </div>
 
-      <div className="offer-file">
+      {offer.batch ? (
+        <div className="batch-files">
+          {files.map((file, index) => (
+            <div key={index}><span>{file.name}</span><span>{formatBytes(file.size)}</span></div>
+          ))}
+        </div>
+      ) : <div className="offer-file">
         <span className="offer-file-icon">
           <Icon name="file" size={18} />
         </span>
@@ -79,9 +87,12 @@ export function FileOfferSheet({ app }: { app: NeloaState }) {
           <strong className="truncate">{offer.name}</strong>
           <span>{formatBytes(offer.size)}</span>
         </div>
-      </div>
+      </div>}
 
-      <div className="sheet-detail">
+      {offer.batch ? <div className="sheet-detail">
+        <span>共 {formatBytes(files.reduce((sum, file) => sum + file.size, 0))}</span>
+        <span>逐个校验 SHA-256</span>
+      </div> : <div className="sheet-detail">
         <span>SHA-256</span>
         {offer.sha256 ? (
           <code className="selectable" title={offer.sha256}>
@@ -90,12 +101,12 @@ export function FileOfferSheet({ app }: { app: NeloaState }) {
         ) : (
           <span>传输完成后校验</span>
         )}
-      </div>
+      </div>}
 
       <div className="sheet-actions">
-        <Button onClick={() => void app.submitFileOffer(false)}>拒绝</Button>
+        <Button onClick={() => void app.submitFileOffer(false)}>{offer.batch ? "全部拒绝" : "拒绝"}</Button>
         <Button variant="primary" onClick={() => void app.submitFileOffer(true)}>
-          接受并保存
+          {offer.batch ? "全部接受并保存" : "接受并保存"}
         </Button>
       </div>
     </Sheet>

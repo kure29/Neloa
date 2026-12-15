@@ -14,6 +14,7 @@ pub(crate) const CAPABILITIES: &[&str] = &[
     "test-message",
     "file-transfer",
     "streaming-file-hash",
+    "file-batch-v1",
     "clipboard-text",
 ];
 
@@ -201,9 +202,23 @@ pub(crate) struct TestMessageEvent {
     pub at_ms: u128,
 }
 
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub(crate) struct BatchItem {
+    pub name: String,
+    pub size: u64,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub(crate) struct FileBatch {
+    pub id: String,
+    pub index: usize,
+    pub files: Vec<BatchItem>,
+}
+
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct FileOfferEvent {
+    pub batch: Option<FileBatch>,
     pub transfer_id: String,
     pub peer_id: String,
     pub peer_name: String,

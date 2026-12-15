@@ -2044,3 +2044,21 @@ small.tone-warn {
   height: 28px;
   margin-inline-end: calc(var(--s1) * -1);
 }
+
+.batch-files {
+  max-height: min(32dvh, 260px);
+  overflow-y: auto;
+}
+
+.batch-files > div {
+  display: flex;
+  justify-content: space-between;
+  gap: var(--s3);
+  padding: var(--s2) 0;
+  border-bottom: 1px solid var(--line);
+  overflow-wrap: anywhere;
+}
+
+.batch-files > div > span:last-child {
+  flex: none;
+}
