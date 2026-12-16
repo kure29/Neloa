@@ -75,6 +75,7 @@ const FILE_PIPELINE_DEPTH: usize = 16;
 const MAX_OUTGOING_FILES: usize = if cfg!(mobile) { 1 } else { 2 };
 const LAN_STREAM_WINDOW: u32 = 8 * 1024 * 1024;
 const LAN_SEND_WINDOW: u64 = 16 * 1024 * 1024;
+const LAN_RECV_BUFFER: usize = 2 * 1024 * 1024;
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 const PAIRING_TIMEOUT: Duration = Duration::from_secs(120);
 const FILE_OFFER_TIMEOUT: Duration = Duration::from_secs(120);
@@ -3148,9 +3149,23 @@ fn make_endpoint(port: u16) -> Result<Endpoint, String> {
     let mut server = quinn::ServerConfig::with_single_cert(vec![certificate], private_key.into())
         .map_err(|error| format!("无法配置 QUIC 服务：{error}"))?;
     server.transport_config(lan_transport_config());
-    Endpoint::server(
-        server,
-        SocketAddr::new(IpAddr::V4(Ipv4Addr::UNSPECIFIED), port),
+    let socket = std::net::UdpSocket::bind((Ipv4Addr::UNSPECIFIED, port))
+        .map_err(|error| format!("无法监听局域网端口 {port}：{error}"))?;
+    // Allow short bursts while the runtime is busy decrypting or writing files.
+    // The OS may cap or reject this request. Keep larger system defaults.
+    let sock = socket2::SockRef::from(&socket);
+    if sock
+        .recv_buffer_size()
+        .is_ok_and(|size| size < LAN_RECV_BUFFER)
+    {
+        let _ = sock.set_recv_buffer_size(LAN_RECV_BUFFER);
+    }
+    let runtime = quinn::default_runtime().ok_or("无法获取 QUIC 异步运行时")?;
+    Endpoint::new(
+        quinn::EndpointConfig::default(),
+        Some(server),
+        socket,
+        runtime,
     )
     .map_err(|error| format!("无法监听局域网端口 {port}：{error}"))
 }
