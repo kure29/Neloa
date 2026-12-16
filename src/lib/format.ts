@@ -89,6 +89,20 @@ export function transferStageLabel(progress: FileTransferProgress): string {
   return progress.direction === "sent" ? "加密发送中" : "接收并解密";
 }
 
+export function formatEta(remainingBytes: number, bytesPerSecond: number): string | null {
+  if (remainingBytes <= 0 || bytesPerSecond <= 0 || !Number.isFinite(bytesPerSecond)) return null;
+  const seconds = Math.ceil(remainingBytes / bytesPerSecond);
+  if (seconds < 60) return `剩余 ${seconds} 秒`;
+  const minutes = Math.floor(seconds / 60);
+  const remSeconds = seconds % 60;
+  if (minutes < 60) {
+    return remSeconds > 0 ? `剩余 ${minutes} 分 ${remSeconds} 秒` : `剩余 ${minutes} 分`;
+  }
+  const hours = Math.floor(minutes / 60);
+  const remMinutes = minutes % 60;
+  return remMinutes > 0 ? `剩余 ${hours} 小时 ${remMinutes} 分` : `剩余 ${hours} 小时`;
+}
+
 export function transferPercent(progress: FileTransferProgress): number {
   if (progress.size === 0) return progress.stage === "verifying" ? 100 : 0;
   return Math.min(100, Math.round((progress.transferred / progress.size) * 100));

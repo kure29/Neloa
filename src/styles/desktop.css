@@ -77,6 +77,8 @@
 }
 
 .traffic {
+  display: grid;
+  place-items: center;
   width: 12px;
   height: 12px;
   padding: 0;
@@ -85,8 +87,23 @@
   transition: filter var(--dur-fast) var(--ease);
 }
 
+.traffic svg {
+  opacity: 0;
+  fill: none;
+  stroke: rgba(0, 0, 0, 0.72);
+  stroke-width: 1.4;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  transition: opacity var(--dur-fast) var(--ease);
+}
+
+.traffic-lights:hover .traffic svg,
+.traffic:focus-visible svg {
+  opacity: 1;
+}
+
 .traffic:hover {
-  filter: brightness(0.9);
+  filter: brightness(0.92);
 }
 
 .traffic.close {
@@ -156,6 +173,26 @@
   font-weight: 600;
 }
 
+.sidebar-devices-title {
+  margin: 0;
+  padding: 2px 0;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--accent);
+  font-size: inherit;
+  font-weight: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .sidebar-devices-title:hover {
+    text-decoration: underline;
+    text-underline-offset: 3px;
+  }
+}
+
 .sidebar-refresh {
   width: 28px;
   height: 28px;
@@ -169,12 +206,21 @@
 }
 
 .sidebar-group {
+  display: flex;
+  align-items: baseline;
+  gap: var(--s2);
   margin: 0;
   padding: var(--s3) var(--s4) var(--s1);
   color: var(--ink-3);
   font-size: var(--text-micro);
   font-weight: 600;
   letter-spacing: 0.02em;
+}
+
+.sidebar-group span {
+  font-weight: 400;
+  font-variant-numeric: tabular-nums;
+  opacity: 0.85;
 }
 
 .sidebar-rows {
@@ -187,9 +233,29 @@
 }
 
 .sidebar-empty {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: var(--s2);
   padding: var(--s3) var(--s4);
   color: var(--ink-3);
   font-size: var(--text-small);
+}
+
+.sidebar-empty-link {
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--accent);
+  font-size: var(--text-small);
+  font-weight: 500;
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .sidebar-empty-link:hover {
+    text-decoration: underline;
+    text-underline-offset: 3px;
+  }
 }
 
 .sidebar-nav {
@@ -260,6 +326,11 @@
   background: transparent;
   color: var(--ink-3);
   text-align: left;
+  transition: background var(--dur-fast) var(--ease);
+}
+
+.sidebar-me.active {
+  background: var(--paper-3);
 }
 
 .sidebar-me-copy {
@@ -350,8 +421,9 @@
   color: var(--on-primary);
 }
 
-.drow.selected .drow-sub {
-  color: color-mix(in srgb, var(--on-primary) 80%, transparent);
+.drow.selected .drow-sub,
+.drow.selected .drow-sub.warn {
+  color: color-mix(in srgb, var(--on-primary) 84%, transparent);
 }
 
 .drow.selected .device-avatar {
@@ -366,6 +438,10 @@
 
 .drow.incompatible .drow-main {
   color: var(--ink-3);
+}
+
+.drow.selected.incompatible .drow-main {
+  color: var(--on-primary);
 }
 
 .drow-copy {
@@ -383,10 +459,39 @@
 .drow-sub {
   color: var(--ink-3);
   font-size: var(--text-micro);
+  font-variant-numeric: tabular-nums;
 }
 
 .drow-sub.warn {
   color: var(--warn);
+}
+
+.drow-progress {
+  position: relative;
+  display: block;
+  width: 100%;
+  height: 3px;
+  margin-top: 5px;
+  overflow: hidden;
+  border-radius: var(--r-pill);
+  background: var(--paper-3);
+}
+
+.drow-progress span {
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  background: var(--accent);
+  transform-origin: left center;
+  transition: transform var(--dur) var(--ease);
+}
+
+.drow.selected .drow-progress {
+  background: color-mix(in srgb, var(--on-primary) 28%, transparent);
+}
+
+.drow.selected .drow-progress span {
+  background: var(--on-primary);
 }
 
 .drow-pair {
@@ -463,16 +568,54 @@
   display: flex;
   align-items: center;
   gap: var(--s3);
+  width: 100%;
   padding: var(--s3) var(--s4);
   border: 1.5px dashed var(--line-strong);
   border-radius: 16px;
   background: var(--paper-1);
-  transition: border-color var(--dur-fast) var(--ease), background var(--dur-fast) var(--ease);
+  color: var(--ink);
+  text-align: left;
+  transition: border-color var(--dur-fast) var(--ease), background var(--dur-fast) var(--ease),
+    transform var(--dur-fast) var(--ease);
+}
+
+.drop-target:disabled {
+  cursor: not-allowed;
+  opacity: 0.65;
+}
+
+.drop-target:active:not(:disabled) {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+  transform: translateY(1px);
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .drop-target:hover:not(:disabled) {
+    border-color: var(--accent);
+    background: color-mix(in srgb, var(--accent-soft) 50%, var(--paper-1));
+  }
 }
 
 .drop-target.active {
   border-color: var(--accent);
   background: var(--accent-soft);
+}
+
+.drop-target-cta {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--s2);
+  flex: none;
+  height: 28px;
+  padding: 0 var(--s3);
+  border: 1px solid var(--line-strong);
+  border-radius: var(--r-control);
+  background: var(--paper-1);
+  color: var(--ink);
+  font-size: var(--text-small);
+  font-weight: 500;
+  white-space: nowrap;
 }
 
 .drop-target-icon {
@@ -565,6 +708,10 @@
   min-width: 0;
   color: var(--ink-3);
   font-size: var(--text-micro);
+}
+
+.send-queue footer > span svg {
+  flex: none;
 }
 
 .pair-card {
@@ -732,10 +879,14 @@
   bottom: var(--s5);
 }
 
-/* While the tray occupies the bottom-right corner, notices centre on the
-   space to its left instead of sliding underneath it. */
+/* Centre notices on the main workspace column (offset by half the 264px sidebar),
+   and shift left while the transfer tray occupies the bottom-right corner. */
+.shell-desktop .toast {
+  left: calc(50% + 132px);
+}
+
 .shell-desktop:has(.transfer-tray) .toast {
-  left: calc(50% - 178px);
+  left: calc(50% - 46px);
 }
 
 /* ---------- tight windows (the 720×520 minimum) ---------- */
@@ -744,6 +895,14 @@
 @media (max-width: 880px) {
   .sidebar {
     width: 232px;
+  }
+
+  .shell-desktop .toast {
+    left: calc(50% + 116px);
+  }
+
+  .shell-desktop:has(.transfer-tray) .toast {
+    left: calc(50% - 40px);
   }
 
   .split-detail {

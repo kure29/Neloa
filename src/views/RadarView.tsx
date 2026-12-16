@@ -1,7 +1,8 @@
 import type { MouseEvent } from "react";
 
-import { formatBytes, peerIsCompatible, platformLabel } from "../lib/format";
+import { formatBytes, peerIsCompatible, platformLabel, transferPercent } from "../lib/format";
 import type { NeloaState } from "../lib/useNeloa";
+import type { PeerDevice } from "../types";
 import { Badge, Button, DeviceAvatar, IconButton, PageHeader, cx } from "../ui/kit";
 import { Icon } from "../ui/icons";
 import { TransportSelect } from "../ui/transport";
@@ -12,12 +13,15 @@ function transportSelectId(peerId: string) {
 
 export function RadarView({ app }: { app: NeloaState }) {
   const peers = app.discovery.peers;
+  const trustedPeers = peers.filter((peer) => app.trustedIds.has(peer.id));
+  const newPeers = peers.filter((peer) => !app.trustedIds.has(peer.id));
+  const showPeerGroups = trustedPeers.length > 0 && newPeers.length > 0;
   const selectedSize = app.selectedFiles.reduce((total, file) => total + file.size, 0);
   const fileSummary = app.selectedFiles.length === 1
     ? `${app.selectedFiles[0].name} · ${formatBytes(selectedSize)}`
     : `${app.selectedFiles.length} 个文件 · ${formatBytes(selectedSize)}`;
   const showFileSelection = app.selectedFiles.length > 0;
-  const trustedPeersOnline = peers.filter((peer) => app.trustedIds.has(peer.id)).length;
+  const trustedPeersOnline = trustedPeers.length;
   const discoveryLive = app.discovery.active && !app.discovery.error;
   const discoveryTone = app.discovery.error ? "danger" : discoveryLive ? "ok" : "neutral";
   const discoveryLabel = app.discovery.error ? "发现异常" : discoveryLive ? "搜索中" : "启动中";
@@ -39,6 +43,103 @@ export function RadarView({ app }: { app: NeloaState }) {
     if (!(target instanceof HTMLElement)) return;
     if (target.closest(".peer-row, .page-header, button, a, input, select")) return;
     app.setSelectedPeerId(null);
+  };
+
+  const renderPeerRow = (peer: PeerDevice) => {
+    const active = peer.id === app.selectedPeerId && app.selectedPeerTrusted;
+    const trustedDevice = app.trustedDevicesById.get(peer.id);
+    const trusted = Boolean(trustedDevice);
+    const compatible = peerIsCompatible(peer);
+    const alias = trustedDevice?.alias?.trim() ?? "";
+    const displayName = alias || peer.name;
+    const pairBusy = app.busyAction === "pair" && peer.id === app.selectedPeerId;
+    const transportPreference = app.transportPreferenceFor(peer.id);
+    const transfer = app.transfers.find((item) => item.peerId === peer.id);
+    const percent = transfer ? transferPercent(transfer) : 0;
+
+    return (
+      <div
+        key={peer.id}
+        className={cx("peer-row", active && "selected", !compatible && "incompatible")}
+      >
+        <button
+          type="button"
+          className="peer-row-main"
+          aria-pressed={active}
+          aria-label={trusted
+            ? `${displayName}，${platformLabel(peer.platform)}，${active ? "已选择，再次点击取消选择" : "已配对，选择设备"}`
+            : `${displayName}，${platformLabel(peer.platform)}，配对设备`}
+          disabled={!compatible || app.busyAction === "pair"}
+          onClick={() => {
+            if (trusted) {
+              app.setSelectedPeerId(active ? null : peer.id);
+            } else {
+              pairOrChooseRoute(peer.id);
+            }
+          }}
+        >
+          <DeviceAvatar
+            platform={peer.platform}
+            size={44}
+            online
+            trusted={trusted}
+            incompatible={!compatible}
+          />
+          <span className="peer-row-copy">
+            <span className="peer-row-name">
+              <strong className="truncate" title={displayName}>{displayName}</strong>
+            </span>
+            <small className={cx(!compatible && "warn", transfer && "ok tabular-nums")}>
+              {transfer ? (
+                `${transfer.direction === "sent" ? "正在发送" : "正在接收"} ${percent}% · ${transfer.name}`
+              ) : (
+                <>
+                  {alias && <>{peer.name} · </>}
+                  {platformLabel(peer.platform)} · {compatible
+                    ? trusted ? "已配对" : "尚未配对"
+                    : "版本不兼容"}
+                </>
+              )}
+            </small>
+          </span>
+        </button>
+
+        <span className="peer-row-actions">
+          {!compatible ? (
+            <Badge tone="warn">需更新</Badge>
+          ) : (
+            <>
+              <TransportSelect
+                app={app}
+                peer={peer}
+                displayName={displayName}
+                id={transportSelectId(peer.id)}
+              />
+              {trusted ? (
+                active && (
+                  <IconButton
+                    className="peer-selected-mark"
+                    icon="check"
+                    label={`取消选择 ${displayName}`}
+                    onClick={() => app.setSelectedPeerId(null)}
+                  />
+                )
+              ) : (
+                <Button
+                  className={cx("peer-pair", transportPreference === "ask" && "awaiting-route")}
+                  size="sm"
+                  disabled={app.busyAction === "pair"}
+                  onClick={() => pairOrChooseRoute(peer.id)}
+                >
+                  {pairBusy ? <Icon className="spin" name="scan" size={14} /> : null}
+                  {pairBusy ? "配对中…" : "配对"}
+                </Button>
+              )}
+            </>
+          )}
+        </span>
+      </div>
+    );
   };
 
   return (
@@ -70,95 +171,22 @@ export function RadarView({ app }: { app: NeloaState }) {
         />
 
         {peers.length > 0 ? (
-          <div className="peer-list">
-            {peers.map((peer) => {
-              const active = peer.id === app.selectedPeerId && app.selectedPeerTrusted;
-              const trustedDevice = app.trustedDevicesById.get(peer.id);
-              const trusted = Boolean(trustedDevice);
-              const compatible = peerIsCompatible(peer);
-              const alias = trustedDevice?.alias?.trim() ?? "";
-              const displayName = alias || peer.name;
-              const pairBusy = app.busyAction === "pair" && peer.id === app.selectedPeerId;
-              const transportPreference = app.transportPreferenceFor(peer.id);
-
-              return (
-                <div
-                  key={peer.id}
-                  className={cx("peer-row", active && "selected", !compatible && "incompatible")}
-                >
-                  <button
-                    type="button"
-                    className="peer-row-main"
-                    aria-pressed={active}
-                    aria-label={trusted
-                      ? `${displayName}，${platformLabel(peer.platform)}，${active ? "已选择，再次点击取消选择" : "已配对，选择设备"}`
-                      : `${displayName}，${platformLabel(peer.platform)}，配对设备`}
-                    disabled={!compatible || app.busyAction === "pair"}
-                    onClick={() => {
-                      if (trusted) {
-                        app.setSelectedPeerId(active ? null : peer.id);
-                      } else {
-                        pairOrChooseRoute(peer.id);
-                      }
-                    }}
-                  >
-                    <DeviceAvatar
-                      platform={peer.platform}
-                      size={44}
-                      online
-                      incompatible={!compatible}
-                    />
-                    <span className="peer-row-copy">
-                      <span className="peer-row-name">
-                        <strong className="truncate" title={displayName}>{displayName}</strong>
-                      </span>
-                      <small className={cx(!compatible && "warn")}>
-                        {alias && <>{peer.name} · </>}
-                        {platformLabel(peer.platform)} · {compatible
-                          ? trusted ? "已配对" : "尚未配对"
-                          : "版本不兼容"}
-                      </small>
-                    </span>
-                  </button>
-
-                  <span className="peer-row-actions">
-                    {!compatible ? (
-                      <Badge tone="warn">需更新</Badge>
-                    ) : (
-                      <>
-                        <TransportSelect
-                          app={app}
-                          peer={peer}
-                          displayName={displayName}
-                          id={transportSelectId(peer.id)}
-                        />
-                        {trusted ? (
-                          active && (
-                            <IconButton
-                              className="peer-selected-mark"
-                              icon="check"
-                              label={`取消选择 ${displayName}`}
-                              onClick={() => app.setSelectedPeerId(null)}
-                            />
-                          )
-                        ) : (
-                          <Button
-                            className={cx("peer-pair", transportPreference === "ask" && "awaiting-route")}
-                            size="sm"
-                            disabled={app.busyAction === "pair"}
-                            onClick={() => pairOrChooseRoute(peer.id)}
-                          >
-                            {pairBusy ? <Icon className="spin" name="scan" size={14} /> : null}
-                            {pairBusy ? "配对中…" : "配对"}
-                          </Button>
-                        )}
-                      </>
-                    )}
-                  </span>
-                </div>
-              );
-            })}
-          </div>
+          showPeerGroups ? (
+            <div className="peer-groups">
+              <div className="peer-group">
+                <h2 className="peer-group-title">已配对 <span>{trustedPeers.length}</span></h2>
+                <div className="peer-list">{trustedPeers.map(renderPeerRow)}</div>
+              </div>
+              <div className="peer-group">
+                <h2 className="peer-group-title">附近的新设备 <span>{newPeers.length}</span></h2>
+                <div className="peer-list">{newPeers.map(renderPeerRow)}</div>
+              </div>
+            </div>
+          ) : (
+            <div className="peer-list">
+              {peers.map(renderPeerRow)}
+            </div>
+          )
         ) : (
           <div className="device-empty">
             <span className={cx("device-empty-icon", discoveryLive && "live")} aria-hidden="true">
@@ -186,6 +214,7 @@ export function RadarView({ app }: { app: NeloaState }) {
           <div className="dock-selection">
             <div className="dock-file">
               <button
+                type="button"
                 className="file-picker has-file"
                 disabled={app.busyAction === "file"}
                 aria-describedby="file-picker-hint"

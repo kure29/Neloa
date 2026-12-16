@@ -89,6 +89,10 @@ code,
   white-space: nowrap;
 }
 
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
 .skip-link {
   position: absolute;
   left: var(--s3);

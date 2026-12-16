@@ -1,9 +1,9 @@
 import { useEffect, useState } from "react";
 
-import { formatBytes, transferPercent, transferStageLabel } from "../lib/format";
+import { formatBytes, formatEta, transferPercent, transferStageLabel } from "../lib/format";
 import type { NeloaState, ToastTone } from "../lib/useNeloa";
 import { Icon, deviceIcon } from "./icons";
-import { Button, IconButton, Sheet, cx, useShell } from "./kit";
+import { Badge, Button, IconButton, Sheet, cx, useShell } from "./kit";
 
 /**
  * Six-digit short-authentication-string confirmation. Both sides must read the
@@ -29,6 +29,7 @@ export function PairingSheet({ app }: { app: NeloaState }) {
 
       <div className="sas-code selectable" aria-label={`验证码 ${request.code}`}>
         <span>{request.code.slice(0, 3)}</span>
+        <span className="sas-divider" aria-hidden="true" />
         <span>{request.code.slice(3, 6)}</span>
       </div>
 
@@ -60,14 +61,14 @@ export function FileOfferSheet({ app }: { app: NeloaState }) {
         <span className="sheet-icon">
           <Icon name="download" size={20} />
         </span>
-        <div>
-          <h2 id="offer-title">{offer.peerName} 想发送文件</h2>
+        <div className="sheet-head-copy">
+          <div className="sheet-head-title-row">
+            <h2 id="offer-title">{offer.peerName} 想发送文件</h2>
+            {app.fileOffers.length > 1 && (
+              <Badge tone="warn">1 / {app.fileOffers.length}</Badge>
+            )}
+          </div>
           <p>接受后保存到下载目录的 Neloa 文件夹；校验通过前不会出现最终文件。</p>
-          {app.fileOffers.length > 1 && (
-            <p className="offer-queue-status" role="status">
-              另有 {app.fileOffers.length - 1} 个文件请求等待处理
-            </p>
-          )}
         </div>
       </div>
 
@@ -76,8 +77,8 @@ export function FileOfferSheet({ app }: { app: NeloaState }) {
           <Icon name="file" size={18} />
         </span>
         <div className="row-body">
-          <strong className="truncate">{offer.name}</strong>
-          <span>{formatBytes(offer.size)}</span>
+          <strong className="truncate" title={offer.name}>{offer.name}</strong>
+          <span className="tabular-nums">{formatBytes(offer.size)}</span>
         </div>
       </div>
 
@@ -103,7 +104,7 @@ export function FileOfferSheet({ app }: { app: NeloaState }) {
 }
 
 /**
- * Live transfers. Floating panel on desktop, a strip above the tab bar on
+ * Live transfers. Floating panel on desktop, a strip under the header on
  * mobile — same rows, positioned by CSS.
  */
 export function TransferTray({ app }: { app: NeloaState }) {
@@ -112,13 +113,21 @@ export function TransferTray({ app }: { app: NeloaState }) {
   const inlinePeerId = shell === "desktop" && app.view === "radar" ? app.selectedPeerId : null;
   const transfers = app.transfers.filter((transfer) => transfer.peerId !== inlinePeerId);
   if (transfers.length === 0) return null;
-  const visible = transfers.slice(0, shell === "mobile" ? 2 : 3);
+  const limit = shell === "mobile" ? 2 : 3;
+  const visible = transfers.slice(0, limit);
+  const hiddenCount = transfers.length - visible.length;
 
   return (
     <aside className="transfer-tray" aria-label="进行中的文件传输">
       {visible.map((transfer) => {
         const percent = transferPercent(transfer);
         const stage = transferStageLabel(transfer);
+        const indeterminate = transfer.stage !== "transferring";
+        const eta = transfer.stage === "transferring"
+          ? formatEta(transfer.size - transfer.transferred, transfer.bytesPerSecond)
+          : null;
+        const canFocusPeer = shell === "desktop"
+          && app.discovery.peers.some((peer) => peer.id === transfer.peerId);
 
         return (
           <article className="transfer" key={transfer.transferId}>
@@ -126,12 +135,29 @@ export function TransferTray({ app }: { app: NeloaState }) {
               <span className={cx("transfer-direction", transfer.direction)}>
                 <Icon name={transfer.direction === "sent" ? "sent" : "received"} size={15} />
               </span>
-              <div className="row-body">
-                <strong className="truncate">{transfer.name}</strong>
-                <span className="truncate">
-                  {stage} · {transfer.peerName}
-                </span>
-              </div>
+              {canFocusPeer ? (
+                <button
+                  type="button"
+                  className="row-body transfer-focus-btn"
+                  title={`查看 ${transfer.peerName}`}
+                  onClick={() => {
+                    app.setView("radar");
+                    app.setSelectedPeerId(transfer.peerId);
+                  }}
+                >
+                  <strong className="truncate" title={transfer.name}>{transfer.name}</strong>
+                  <span className="truncate">
+                    {stage} · {transfer.peerName}
+                  </span>
+                </button>
+              ) : (
+                <div className="row-body">
+                  <strong className="truncate" title={transfer.name}>{transfer.name}</strong>
+                  <span className="truncate">
+                    {stage} · {transfer.peerName}
+                  </span>
+                </div>
+              )}
               <IconButton
                 icon="close"
                 label={`取消传输 ${transfer.name}`}
@@ -140,29 +166,36 @@ export function TransferTray({ app }: { app: NeloaState }) {
             </div>
 
             <div
-              className="progress-track"
+              className={cx("progress-track", indeterminate && "indeterminate")}
               role="progressbar"
               aria-label={`${transfer.name} ${stage}`}
               aria-valuemin={0}
               aria-valuemax={100}
               aria-valuenow={percent}
             >
-              <span style={{ transform: `scaleX(${percent / 100})` }} />
+              <span style={indeterminate ? undefined : { transform: `scaleX(${percent / 100})` }} />
             </div>
 
-            <div className="progress-meta mono">
+            <div className="progress-meta mono tabular-nums">
               <span>
                 {percent}% · {formatBytes(transfer.transferred)} / {formatBytes(transfer.size)}
               </span>
               <span>
                 {transfer.bytesPerSecond > 0
-                  ? `${formatBytes(transfer.bytesPerSecond)}/s`
+                  ? eta
+                    ? `${formatBytes(transfer.bytesPerSecond)}/s · ${eta}`
+                    : `${formatBytes(transfer.bytesPerSecond)}/s`
                   : "端到端加密"}
               </span>
             </div>
           </article>
         );
       })}
+      {hiddenCount > 0 && (
+        <div className="transfer-tray-more" role="status">
+          另有 {hiddenCount} 个传输进行中
+        </div>
+      )}
     </aside>
   );
 }

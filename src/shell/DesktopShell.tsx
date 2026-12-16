@@ -16,6 +16,10 @@ import { CurrentView, TABS } from "../views";
 function beginDrag(event: ReactMouseEvent<HTMLElement>) {
   if (event.button !== 0) return;
   if ((event.target as HTMLElement).closest("button, nav, [data-no-drag]")) return;
+  if (event.detail === 2) {
+    void performWindowAction("maximize");
+    return;
+  }
   void startWindowDragging();
 }
 
@@ -94,20 +98,35 @@ export function DesktopShell({ app }: { app: NeloaState }) {
           {isMac ? (
             <div className="traffic-lights" aria-label="窗口控制">
               <button
+                type="button"
                 className="traffic close"
                 aria-label="关闭窗口"
                 onClick={() => void performWindowAction("close")}
-              />
+              >
+                <svg viewBox="0 0 8 8" width="8" height="8" aria-hidden="true">
+                  <path d="M2 2l4 4M6 2L2 6" />
+                </svg>
+              </button>
               <button
+                type="button"
                 className="traffic minimize"
                 aria-label="最小化窗口"
                 onClick={() => void performWindowAction("minimize")}
-              />
+              >
+                <svg viewBox="0 0 8 8" width="8" height="8" aria-hidden="true">
+                  <path d="M1.6 4h4.8" />
+                </svg>
+              </button>
               <button
+                type="button"
                 className="traffic maximize"
                 aria-label="最大化窗口"
                 onClick={() => void performWindowAction("maximize")}
-              />
+              >
+                <svg viewBox="0 0 8 8" width="8" height="8" aria-hidden="true">
+                  <path d="M2 5.2L5.2 2M3.3 2h1.9v1.9M4.7 6H2.8V4.1" />
+                </svg>
+              </button>
             </div>
           ) : (
             <span className="brand-lockup">
@@ -145,7 +164,7 @@ export function DesktopShell({ app }: { app: NeloaState }) {
 
         <button
           type="button"
-          className="sidebar-me"
+          className={cx("sidebar-me", app.view === "settings" && "active")}
           title="在设置中修改本机名称"
           onClick={() => app.setView("settings")}
         >

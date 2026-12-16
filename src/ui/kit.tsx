@@ -149,10 +149,12 @@ export function EmptyState({
   icon,
   title,
   description,
+  action,
 }: {
   icon: IconName;
   title: string;
   description: string;
+  action?: ReactNode;
 }) {
   return (
     <div className="empty-state">
@@ -161,6 +163,7 @@ export function EmptyState({
       </span>
       <strong>{title}</strong>
       <p>{description}</p>
+      {action && <div className="empty-state-action">{action}</div>}
     </div>
   );
 }
@@ -239,14 +242,19 @@ export function DeviceAvatar({
 export function Sheet({
   labelledBy,
   className,
+  onDismiss,
   children,
 }: {
   labelledBy: string;
   className?: string;
+  /** Optional dismiss handler for non-security sheets (Escape & backdrop click). */
+  onDismiss?: () => void;
   children: ReactNode;
 }) {
   const shell = useShell();
   const cardRef = useRef<HTMLDivElement>(null);
+  const dismissRef = useRef(onDismiss);
+  dismissRef.current = onDismiss;
 
   useLayoutEffect(() => {
     const card = cardRef.current;
@@ -274,9 +282,15 @@ export function Sheet({
     background.forEach((element) => {
       element.inert = true;
     });
-    card.focus();
+    const autoFocusTarget = card.querySelector<HTMLElement>("[data-autofocus]");
+    (autoFocusTarget ?? card).focus();
 
     const trapFocus = (event: KeyboardEvent) => {
+      if (event.key === "Escape" && dismissRef.current) {
+        event.preventDefault();
+        dismissRef.current();
+        return;
+      }
       if (event.key !== "Tab") return;
       const focusable = Array.from(card.querySelectorAll<HTMLElement>(
         "button:not(:disabled), input:not(:disabled), select:not(:disabled), textarea:not(:disabled), a[href], [tabindex]:not([tabindex='-1'])",
@@ -314,7 +328,12 @@ export function Sheet({
   }, []);
 
   return (
-    <div className={cx("scrim", shell === "mobile" && "scrim-bottom")}>
+    <div
+      className={cx("scrim", shell === "mobile" && "scrim-bottom")}
+      onClick={(event) => {
+        if (onDismiss && event.target === event.currentTarget) onDismiss();
+      }}
+    >
       <div
         ref={cardRef}
         className={cx("sheet", className)}

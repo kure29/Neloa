@@ -3,6 +3,7 @@ import { useEffect, useState, type FormEvent, type ReactNode } from "react";
 import { errorMessage, formatBytes, formatTime, platformLabel } from "../lib/format";
 import type { NeloaState } from "../lib/useNeloa";
 import type { DiagnosticState, TrustedDevice } from "../types";
+import { AliasSheet } from "../ui/AliasSheet";
 import { Icon } from "../ui/icons";
 import {
   Badge,
@@ -11,12 +12,12 @@ import {
   DeviceAvatar,
   PageHeader,
   SectionTitle,
-  Sheet,
   StatusDot,
   Switch,
   cx,
   type Tone,
 } from "../ui/kit";
+import { TRANSPORT_LABELS } from "../ui/transport";
 
 const CHECK_TONE: Record<DiagnosticState, Tone> = {
   ok: "ok",
@@ -66,15 +67,16 @@ export function SettingsView({ app }: { app: NeloaState }) {
   const [deviceName, setDeviceName] = useState(app.local?.name ?? "");
   const [deviceNameError, setDeviceNameError] = useState("");
   const [deviceNameSaved, setDeviceNameSaved] = useState(false);
+  const [fingerprintCopied, setFingerprintCopied] = useState(false);
   const [relayEnabled, setRelayEnabled] = useState(relay.enabled);
   const [relayUrl, setRelayUrl] = useState(relay.url);
   const [relayToken, setRelayToken] = useState("");
+  const [showRelayToken, setShowRelayToken] = useState(false);
   const [relayFormError, setRelayFormError] = useState("");
   const [relaySaved, setRelaySaved] = useState(false);
   const [relayEditing, setRelayEditing] = useState(!(relay.hasToken && relay.url));
   const [trustedDeviceEditor, setTrustedDeviceEditor] = useState<TrustedDevice | null>(null);
-  const [trustedAlias, setTrustedAlias] = useState("");
-  const [trustedAliasError, setTrustedAliasError] = useState("");
+  const [confirmRevokeId, setConfirmRevokeId] = useState<string | null>(null);
   const problemChecks = diagnostics.checks.filter(
     (check) => check.state === "warning" || check.state === "error",
   );
@@ -105,10 +107,33 @@ export function SettingsView({ app }: { app: NeloaState }) {
   }, [deviceNameSaved]);
 
   useEffect(() => {
+    if (!fingerprintCopied) return;
+    const timer = window.setTimeout(() => setFingerprintCopied(false), 1800);
+    return () => window.clearTimeout(timer);
+  }, [fingerprintCopied]);
+
+  useEffect(() => {
     if (!relaySaved) return;
     const timer = window.setTimeout(() => setRelaySaved(false), 1800);
     return () => window.clearTimeout(timer);
   }, [relaySaved]);
+
+  useEffect(() => {
+    if (!confirmRevokeId) return;
+    const timer = window.setTimeout(() => setConfirmRevokeId(null), 3000);
+    return () => window.clearTimeout(timer);
+  }, [confirmRevokeId]);
+
+  const copyFingerprint = async () => {
+    const fp = security.network.identityFingerprint;
+    if (!fp || fp === "读取中…") return;
+    try {
+      await navigator.clipboard.writeText(fp);
+      setFingerprintCopied(true);
+    } catch {
+      app.showToast("无法复制到剪贴板，请手动选中复制", "warn");
+    }
+  };
 
   const submitDeviceName = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
@@ -137,6 +162,7 @@ export function SettingsView({ app }: { app: NeloaState }) {
     try {
       await app.configureRelay(relayEnabled, relayUrl, relayToken);
       setRelayToken("");
+      setShowRelayToken(false);
       setRelaySaved(true);
       setRelayEditing(false);
     } catch (error) {
@@ -174,37 +200,19 @@ export function SettingsView({ app }: { app: NeloaState }) {
     setRelayEnabled(relay.enabled);
     setRelayUrl(relay.url);
     setRelayToken("");
+    setShowRelayToken(false);
     setRelayFormError("");
     setRelaySaved(false);
     setRelayEditing(!relayConfigured);
   };
 
-  const openTrustedAliasEditor = (device: TrustedDevice) => {
-    setTrustedDeviceEditor(device);
-    setTrustedAlias(device.alias?.trim() ?? "");
-    setTrustedAliasError("");
-  };
+  const hasFingerprint = Boolean(
+    security.network.identityFingerprint && security.network.identityFingerprint !== "读取中…",
+  );
 
-  const submitTrustedAlias = async (event: FormEvent<HTMLFormElement>) => {
-    event.preventDefault();
-    if (!trustedDeviceEditor) return;
-    const normalized = trustedAlias.trim();
-    setTrustedAliasError("");
-    if ([...normalized].length > 32) {
-      setTrustedAliasError("设备备注最多 32 个字符");
-      return;
-    }
-    if (/\p{Cc}/u.test(normalized)) {
-      setTrustedAliasError("设备备注不能包含控制字符");
-      return;
-    }
-    try {
-      await app.renameTrustedDevice(trustedDeviceEditor.id, normalized);
-      setTrustedDeviceEditor(null);
-    } catch (error) {
-      setTrustedAliasError(errorMessage(error));
-    }
-  };
+  const activeAliasDevice = trustedDeviceEditor
+    ? app.trustedDevicesById.get(trustedDeviceEditor.id) ?? null
+    : null;
 
   return (
     <div className="page">
@@ -257,6 +265,24 @@ export function SettingsView({ app }: { app: NeloaState }) {
             )}
           </div>
         </form>
+        <Row
+          title="本机身份指纹"
+          description={(
+            <code className="selectable">{security.network.identityFingerprint}</code>
+          )}
+        >
+          <Button
+            type="button"
+            size="sm"
+            variant="ghost"
+            className={cx(fingerprintCopied && "btn-confirmed")}
+            disabled={!hasFingerprint}
+            onClick={() => void copyFingerprint()}
+          >
+            <Icon name={fingerprintCopied ? "check" : "copy"} size={14} />
+            {fingerprintCopied ? "已复制" : "复制"}
+          </Button>
+        </Row>
       </Card>
 
       <SectionTitle
@@ -354,25 +380,37 @@ export function SettingsView({ app }: { app: NeloaState }) {
                   />
                   <small id="relay-url-hint">公网必须使用 wss://；省略路径时自动补全。</small>
                 </label>
-                <label className="setting-field">
-                  <span>访问令牌</span>
-                  <input
-                    type="password"
-                    value={relayToken}
-                    autoComplete="off"
-                    maxLength={512}
-                    placeholder={relay.hasToken ? "已安全保存；留空表示不更换" : "至少 32 个字符"}
-                    spellCheck={false}
-                    required={!relay.hasToken}
-                    aria-describedby="relay-token-hint"
-                    aria-invalid={Boolean(relayFormError)}
-                    onChange={(event) => {
-                      setRelayToken(event.target.value);
-                      setRelaySaved(false);
-                    }}
-                  />
+                <div className="setting-field">
+                  <label htmlFor="relay-token-input">访问令牌</label>
+                  <div className="password-input-wrap">
+                    <input
+                      id="relay-token-input"
+                      type={showRelayToken ? "text" : "password"}
+                      value={relayToken}
+                      autoComplete="off"
+                      maxLength={512}
+                      placeholder={relay.hasToken ? "已安全保存；留空表示不更换" : "至少 32 个字符"}
+                      spellCheck={false}
+                      required={!relay.hasToken}
+                      aria-describedby="relay-token-hint"
+                      aria-invalid={Boolean(relayFormError)}
+                      onChange={(event) => {
+                        setRelayToken(event.target.value);
+                        setRelaySaved(false);
+                      }}
+                    />
+                    <button
+                      type="button"
+                      className="icon-btn password-toggle"
+                      aria-label={showRelayToken ? "隐藏访问令牌" : "显示访问令牌"}
+                      title={showRelayToken ? "隐藏访问令牌" : "显示访问令牌"}
+                      onClick={() => setShowRelayToken((value) => !value)}
+                    >
+                      <Icon name={showRelayToken ? "eyeOff" : "eye"} size={16} />
+                    </button>
+                  </div>
                   <small id="relay-token-hint">令牌只保存在系统凭据库，不会在连接状态中显示。</small>
-                </label>
+                </div>
               </div>
             )}
 
@@ -399,6 +437,7 @@ export function SettingsView({ app }: { app: NeloaState }) {
                   )}
                   <Button
                     type="submit"
+                    variant="primary"
                     size="sm"
                     disabled={app.busyAction === "relay" || !relayDirty}
                   >
@@ -554,25 +593,43 @@ export function SettingsView({ app }: { app: NeloaState }) {
         ) : (
           security.trustedDevices.map((device) => {
             const online = app.discovery.peers.some((peer) => peer.id === device.id);
+            const armed = confirmRevokeId === device.id;
+            const routeText = device.transportPreference !== "ask"
+              ? ` · ${TRANSPORT_LABELS[device.transportPreference]}`
+              : "";
             return (
               <div className="row" key={device.id}>
                 <DeviceAvatar platform={device.platform} size={38} online={online} trusted />
                 <div className="row-body">
-                  <strong className="truncate">{device.alias?.trim() || device.name}</strong>
+                  <strong className="truncate" title={device.alias?.trim() || device.name}>
+                    {device.alias?.trim() || device.name}
+                  </strong>
                   <span className="truncate">
                     {device.alias?.trim() && `${device.name} · `}
-                    {platformLabel(device.platform)} · {online ? "在线" : "离线"} · 最近连接{" "}
+                    {platformLabel(device.platform)}{routeText} · {online ? "在线" : "离线"} · 最近连接{" "}
                     {formatTime(device.lastVerifiedMs)}
                   </span>
                 </div>
                 <div className="trusted-device-actions">
-                  <Button size="sm" onClick={() => openTrustedAliasEditor(device)}>
+                  <Button size="sm" onClick={() => setTrustedDeviceEditor(device)}>
                     <Icon name="pencil" size={14} />
                     备注
                   </Button>
-                  <Button variant="danger" size="sm" onClick={() => void app.revoke(device)}>
+                  <Button
+                    variant="danger"
+                    size="sm"
+                    className={cx(armed && "btn-danger-armed")}
+                    onClick={() => {
+                      if (!armed) {
+                        setConfirmRevokeId(device.id);
+                        return;
+                      }
+                      setConfirmRevokeId(null);
+                      void app.revoke(device);
+                    }}
+                  >
                     <Icon name="trash" size={14} />
-                    移除
+                    {armed ? "确认移除" : "移除"}
                   </Button>
                 </div>
               </div>
@@ -586,76 +643,11 @@ export function SettingsView({ app }: { app: NeloaState }) {
       )}
       <p className="page-footnote">Neloa {app.local?.version ?? "0.1.13"}</p>
 
-      {trustedDeviceEditor && !app.pairing && app.fileOffers.length === 0 && (
-        <Sheet labelledBy="settings-alias-sheet-title" className="sheet-alias">
-          <div className="sheet-head">
-            <DeviceAvatar platform={trustedDeviceEditor.platform} size={42} />
-            <div>
-              <h2 id="settings-alias-sheet-title">设备备注</h2>
-              <p>{trustedDeviceEditor.name} · {platformLabel(trustedDeviceEditor.platform)}</p>
-            </div>
-          </div>
-          <form
-            className="alias-form"
-            aria-busy={app.busyAction === "alias"}
-            onSubmit={(event) => void submitTrustedAlias(event)}
-          >
-            <label className="setting-field">
-              <span>在这台设备上显示为</span>
-              <input
-                value={trustedAlias}
-                autoComplete="off"
-                maxLength={32}
-                placeholder={trustedDeviceEditor.name}
-                aria-describedby="settings-alias-hint"
-                aria-invalid={Boolean(trustedAliasError)}
-                onChange={(event) => {
-                  setTrustedAlias(event.target.value);
-                  setTrustedAliasError("");
-                }}
-              />
-              <small id="settings-alias-hint">设备离线时也可以修改；备注只保存在本机。</small>
-              {trustedAliasError && (
-                <small className="setting-field-error" role="alert">{trustedAliasError}</small>
-              )}
-            </label>
-            {trustedDeviceEditor.alias?.trim() && (
-              <Button
-                type="button"
-                variant="ghost"
-                size="sm"
-                className="alias-reset"
-                disabled={app.busyAction === "alias" || trustedAlias.length === 0}
-                onClick={() => {
-                  setTrustedAlias("");
-                  setTrustedAliasError("");
-                }}
-              >
-                恢复原名称
-              </Button>
-            )}
-            <div className="sheet-actions">
-              <Button
-                type="button"
-                disabled={app.busyAction === "alias"}
-                onClick={() => setTrustedDeviceEditor(null)}
-              >
-                取消
-              </Button>
-              <Button
-                type="submit"
-                variant="primary"
-                disabled={
-                  app.busyAction === "alias"
-                  || trustedAlias.trim() === (trustedDeviceEditor.alias?.trim() ?? "")
-                }
-              >
-                {app.busyAction === "alias" ? "保存中…" : "保存备注"}
-              </Button>
-            </div>
-          </form>
-        </Sheet>
-      )}
+      <AliasSheet
+        app={app}
+        device={activeAliasDevice}
+        onClose={() => setTrustedDeviceEditor(null)}
+      />
     </div>
   );
 }
