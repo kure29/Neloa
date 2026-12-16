@@ -3823,7 +3823,7 @@ mod tests {
     }
 
     #[test]
-    fn noise_xx_binds_both_static_keys_and_encrypts() {
+    fn noise_xx_authenticates_and_exchanges_messages_with_default_resolver() {
         let initiator_identity = NoiseIdentity::generate_for_test();
         let responder_identity = NoiseIdentity::generate_for_test();
         let params = noise_params().unwrap();
@@ -3832,11 +3832,13 @@ mod tests {
             .unwrap()
             .build_initiator()
             .unwrap();
-        let mut responder = Builder::new(params)
-            .local_private_key(responder_identity.secret())
-            .unwrap()
-            .build_responder()
-            .unwrap();
+        // Keep one peer on the original backend to cover upgrades on just one device.
+        let mut responder =
+            Builder::with_resolver(params, Box::new(snow::resolvers::DefaultResolver))
+                .local_private_key(responder_identity.secret())
+                .unwrap()
+                .build_responder()
+                .unwrap();
         let mut message = [0_u8; 1024];
         let mut payload = [0_u8; 1024];
 
@@ -3875,6 +3877,18 @@ mod tests {
             .read_message(&message[..size], &mut payload)
             .unwrap();
         assert_eq!(&payload[..size], b"encrypted hello");
+
+        let size = responder.write_message(b"reply", &mut message).unwrap();
+        let size = initiator
+            .read_message(&message[..size], &mut payload)
+            .unwrap();
+        assert_eq!(&payload[..size], b"reply");
+
+        let size = responder.write_message(b"next", &mut message).unwrap();
+        message[size - 1] ^= 1;
+        assert!(initiator
+            .read_message(&message[..size], &mut payload)
+            .is_err());
     }
 
     #[tokio::test]
