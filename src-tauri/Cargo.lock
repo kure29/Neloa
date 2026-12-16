@@ -2819,6 +2819,7 @@ dependencies = [
  "serde_json",
  "sha2 0.11.0",
  "snow",
+ "socket2",
  "tauri",
  "tauri-build",
  "tauri-plugin-clipboard-manager",
