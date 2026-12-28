@@ -77,4 +77,10 @@ jobs:
       - if: matrix.target == 'ios'
         run: |
           bash tool/apple.sh ios
-          flutter build ios --no-codesign --debug
+          # Flutter's summary hides the symbol names in linker failures.
+          log="$RUNNER_TEMP/flutter-ios.log"
+          if ! flutter build ios --no-codesign --debug --verbose > "$log" 2>&1; then
+            grep -E -A5 'duplicate symbol|Undefined symbols|error:' "$log" || true
+            tail -n 60 "$log"
+            exit 1
+          fi

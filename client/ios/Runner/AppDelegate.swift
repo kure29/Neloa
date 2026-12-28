@@ -7,7 +7,11 @@ import UIKit
     _ application: UIApplication,
     didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]?
   ) -> Bool {
-    neloa_ios_discovery_register_start(neloaIOSDiscoveryStart)
+    // Passing the @_cdecl function directly emits its C symbol in both
+    // Swift files when Xcode compiles them separately.
+    neloa_ios_discovery_register_start { config in
+      neloaIOSDiscoveryStart(config)
+    }
     return super.application(application, didFinishLaunchingWithOptions: launchOptions)
   }
 
