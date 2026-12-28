@@ -11,6 +11,7 @@ import {
   transferStageLabel,
 } from "../lib/format";
 import { formatRecordMoment } from "../lib/historyGroups";
+import { usePeerTransfer, useTransfers } from "../lib/transferStore";
 import type { NeloaState } from "../lib/useNeloa";
 import type { FileTransferProgress, PeerDevice, TransferRecord, TrustedDevice } from "../types";
 import { AliasEditorSheet } from "../ui/AliasEditorSheet";
@@ -40,6 +41,65 @@ function startPairingFlow(app: NeloaState, peerId: string) {
   void app.pairPeer(peerId);
 }
 
+function DeviceRow({ app, peer }: { app: NeloaState; peer: PeerDevice }) {
+  const trusted = app.trustedIds.has(peer.id);
+  const compatible = peerIsCompatible(peer);
+  const selected = app.view === "radar" && peer.id === app.selectedPeerId;
+  const displayName = peerDisplayName(app, peer);
+  const transfer = usePeerTransfer(app.transferStore, peer.id);
+  const subtitle = !compatible
+    ? "版本不兼容"
+    : transfer
+      ? transfer.stage !== "transferring"
+        ? transferStageLabel(transfer)
+        : `${transfer.direction === "sent" ? "正在发送" : "正在接收"} ${transferPercent(transfer)}%`
+      : trusted
+        ? `${TRANSPORT_LABELS[app.transportPreferenceFor(peer.id)]} · 在线`
+        : `${platformLabel(peer.platform)} · 未配对`;
+
+  return (
+    <li className={cx("drow", selected && "selected", !compatible && "incompatible")}>
+      <button
+        type="button"
+        className="drow-main"
+        aria-current={selected ? "page" : undefined}
+        aria-label={`${displayName}，${platformLabel(peer.platform)}，${subtitle}`}
+        onClick={() => {
+          app.setView("radar");
+          app.setSelectedPeerId(peer.id);
+        }}
+      >
+        <DeviceAvatar
+          platform={peer.platform}
+          size={34}
+          online
+          trusted={trusted}
+          incompatible={!compatible}
+        />
+        <span className="drow-copy">
+          <strong className="truncate" title={displayName}>{displayName}</strong>
+          <span className={cx("drow-sub truncate", !compatible && "warn")} title={subtitle}>
+            {subtitle}
+          </span>
+          {compatible && transfer?.stage === "transferring" && (
+            <progress className="peer-progress" aria-hidden="true" value={transferPercent(transfer)} max={100} />
+          )}
+        </span>
+      </button>
+      {!trusted && compatible && !selected && (
+        <button
+          type="button"
+          className="drow-pair"
+          disabled={app.busyAction === "pair"}
+          onClick={() => startPairingFlow(app, peer.id)}
+        >
+          配对
+        </button>
+      )}
+    </li>
+  );
+}
+
 /** The sidebar's device section: discovery state and the grouped device rows. */
 export function DeviceList({ app }: { app: NeloaState }) {
   const peers = app.discovery.peers;
@@ -51,64 +111,7 @@ export function DeviceList({ app }: { app: NeloaState }) {
   const discoveryTone = app.discovery.error ? "danger" : discoveryLive ? "ok" : "neutral";
   const discoveryLabel = app.discovery.error ? "发现异常" : discoveryLive ? "搜索中" : "启动中";
 
-  const renderRow = (peer: PeerDevice) => {
-    const trusted = app.trustedIds.has(peer.id);
-    const compatible = peerIsCompatible(peer);
-    const selected = app.view === "radar" && peer.id === app.selectedPeerId;
-    const displayName = peerDisplayName(app, peer);
-    const transfer = app.transfers.find((item) => item.peerId === peer.id);
-    const subtitle = !compatible
-      ? "版本不兼容"
-      : transfer
-        ? transfer.stage !== "transferring"
-          ? transferStageLabel(transfer)
-          : `${transfer.direction === "sent" ? "正在发送" : "正在接收"} ${transferPercent(transfer)}%`
-        : trusted
-          ? `${TRANSPORT_LABELS[app.transportPreferenceFor(peer.id)]} · 在线`
-          : `${platformLabel(peer.platform)} · 未配对`;
-
-    return (
-      <li key={peer.id} className={cx("drow", selected && "selected", !compatible && "incompatible")}>
-        <button
-          type="button"
-          className="drow-main"
-          aria-current={selected ? "page" : undefined}
-          aria-label={`${displayName}，${platformLabel(peer.platform)}，${subtitle}`}
-          onClick={() => {
-            app.setView("radar");
-            app.setSelectedPeerId(peer.id);
-          }}
-        >
-          <DeviceAvatar
-            platform={peer.platform}
-            size={34}
-            online
-            trusted={trusted}
-            incompatible={!compatible}
-          />
-          <span className="drow-copy">
-            <strong className="truncate" title={displayName}>{displayName}</strong>
-            <span className={cx("drow-sub truncate", !compatible && "warn")} title={subtitle}>
-              {subtitle}
-            </span>
-            {compatible && transfer?.stage === "transferring" && (
-              <progress className="peer-progress" aria-hidden="true" value={transferPercent(transfer)} max={100} />
-            )}
-          </span>
-        </button>
-        {!trusted && compatible && !selected && (
-          <button
-            type="button"
-            className="drow-pair"
-            disabled={app.busyAction === "pair"}
-            onClick={() => startPairingFlow(app, peer.id)}
-          >
-            配对
-          </button>
-        )}
-      </li>
-    );
-  };
+  const renderRow = (peer: PeerDevice) => <DeviceRow key={peer.id} app={app} peer={peer} />;
 
   const renderOfflineRow = (device: TrustedDevice) => {
     const selected = app.view === "radar" && device.id === app.selectedPeerId;
@@ -304,7 +307,6 @@ function PeerDetail({
   const compatible = peerIsCompatible(peer);
   const displayName = peerDisplayName(app, peer);
   const preference = app.transportPreferenceFor(peer.id);
-  const transfers = app.transfers.filter((transfer) => transfer.peerId === peer.id);
   const records = app.history
     .filter((record) => (record.peerId ? record.peerId === peer.id : record.peer === peer.name))
     .slice(0, 4);
@@ -406,12 +408,7 @@ function PeerDetail({
         />
       )}
 
-      {transfers.length > 0 && (
-        <>
-          <h3 className="detail-label">进行中</h3>
-          <TransferList app={app} transfers={transfers} />
-        </>
-      )}
+      <PeerTransfers app={app} peerId={peer.id} />
 
       {trusted && (
         <RecentRecords app={app} records={records} canRetry />
@@ -638,6 +635,17 @@ function SendQueue({
         待发送列表共 {app.selectedFiles.length} 个文件
       </span>
     </section>
+  );
+}
+
+function PeerTransfers({ app, peerId }: { app: NeloaState; peerId: string }) {
+  const transfers = useTransfers(app.transferStore).filter(item => item.peerId === peerId);
+  if (!transfers.length) return null;
+  return (
+    <>
+      <h3 className="detail-label">进行中</h3>
+      <TransferList app={app} transfers={transfers} />
+    </>
   );
 }
 

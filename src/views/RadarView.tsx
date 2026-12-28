@@ -1,6 +1,7 @@
 import { Fragment, type MouseEvent } from "react";
 
 import { formatBytes, peerIsCompatible, platformLabel, transferPercent, transferStageLabel } from "../lib/format";
+import { usePeerTransfer, type TransferStore } from "../lib/transferStore";
 import type { NeloaState } from "../lib/useNeloa";
 import { Badge, Button, DeviceAvatar, IconButton, PageHeader, cx } from "../ui/kit";
 import { Icon } from "../ui/icons";
@@ -8,6 +9,17 @@ import { LanSpeedButton, TransportSelect } from "../ui/transport";
 
 function transportSelectId(peerId: string) {
   return `transport-${peerId}`;
+}
+
+function PeerActivity({ store, peerId }: { store: TransferStore; peerId: string }) {
+  const transfer = usePeerTransfer(store, peerId);
+  if (!transfer) return null;
+  return (
+    <small className="peer-activity">
+      {transferStageLabel(transfer)}
+      {transfer.stage === "transferring" && ` ${transferPercent(transfer)}%`}
+    </small>
+  );
 }
 
 export function RadarView({ app }: { app: NeloaState }) {
@@ -75,7 +87,6 @@ export function RadarView({ app }: { app: NeloaState }) {
         {peers.length > 0 ? (
           <div className="peer-list">
             {orderedPeers.map((peer, index) => {
-              const transfer = app.transfers.find(item => item.peerId === peer.id);
               const groupTitle = grouped && (index === 0 ? "已配对" : index === paired.length ? "附近的新设备" : null);
               const active = peer.id === app.selectedPeerId && app.selectedPeerTrusted;
               const trustedDevice = app.trustedDevicesById.get(peer.id);
@@ -123,12 +134,7 @@ export function RadarView({ app }: { app: NeloaState }) {
                             ? trusted ? "已配对" : "尚未配对"
                             : "版本不兼容"}
                         </small>
-                        {compatible && transfer && (
-                          <small className="peer-activity">
-                            {transferStageLabel(transfer)}
-                            {transfer.stage === "transferring" && ` ${transferPercent(transfer)}%`}
-                          </small>
-                        )}
+                        {compatible && <PeerActivity store={app.transferStore} peerId={peer.id} />}
                       </span>
                     </button>
 

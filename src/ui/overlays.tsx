@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { QRCodeSVG } from "qrcode.react";
 import type { PairingRequest } from "../types";
+import { useTransfers } from "../lib/transferStore";
 import { matchesPairingQr, pairingQr, readPairingQr } from "../lib/pairingQr";
 
 import { formatBytes, transferEta, transferPercent, transferStageLabel } from "../lib/format";
@@ -181,7 +182,7 @@ export function TransferTray({ app }: { app: NeloaState }) {
   const [collapsed, setCollapsed] = useState(false);
   // The desktop device page shows the selected device's transfers inline.
   const inlinePeerId = shell === "desktop" && app.view === "radar" ? app.selectedPeerId : null;
-  const transfers = app.transfers.filter((transfer) => transfer.peerId !== inlinePeerId);
+  const transfers = useTransfers(app.transferStore).filter((transfer) => transfer.peerId !== inlinePeerId);
   const limit = shell === "mobile" ? 2 : 3;
 
   useEffect(() => {

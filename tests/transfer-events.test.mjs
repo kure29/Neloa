@@ -49,7 +49,14 @@ function mountApp() {
       throw new Error(`Unexpected bridge call: ${key}`);
     },
   });
+  const frames = new Map();
+  let frameId = 0;
   const window = {
+    requestAnimationFrame(callback) {
+      frames.set(++frameId, callback);
+      return frameId;
+    },
+    cancelAnimationFrame(id) { frames.delete(id); },
     setTimeout: () => 1,
     clearTimeout: () => {},
     localStorage: { getItem: () => null, setItem: () => {} },
@@ -75,9 +82,16 @@ function mountApp() {
   function render() { cursor = 0; return useNeloa(); }
   render();
   mounting = false;
-  effects.forEach(effect => effect());
+  const cleanups = effects.map(effect => effect());
   return {
     render, bridge: overrides,
+    unmount() { cleanups.forEach(cleanup => cleanup?.()); },
+    pendingFrames: () => frames.size,
+    paint() {
+      const callbacks = [...frames.values()];
+      frames.clear();
+      callbacks.forEach(callback => callback());
+    },
     emit(name, payload) { assert.ok(listeners.has(name)); listeners.get(name)(payload); },
   };
 }
@@ -98,7 +112,7 @@ for (const accepted of [false, true]) {
     await app.render().submitFileOffer(accepted);
     const current = app.render();
     assert.deepEqual(Array.from(current.fileOffers, item => item.transferId), ['B']);
-    assert.equal(current.transfers.length, 0);
+    assert.equal(current.transferStore.getSnapshot().length, 0);
     assert.equal(current.history.length, 1);
   });
 }
@@ -114,8 +128,8 @@ test('accept response does not regress progress received during the command', as
   await app.render().submitFileOffer(true);
   const current = app.render();
   assert.equal(current.fileOffers.length, 0);
-  assert.equal(current.transfers[0].stage, 'transferring');
-  assert.equal(current.transfers[0].transferred, 1);
+  assert.equal(current.transferStore.getSnapshot()[0].stage, 'transferring');
+  assert.equal(current.transferStore.getSnapshot()[0].transferred, 1);
 });
 
 test('send response does not resurrect an already failed transfer', async () => {
@@ -129,7 +143,7 @@ test('send response does not resurrect an already failed transfer', async () => 
   app.render().retryTransfer({ ...offer('A'), path: '/example.txt' });
   await new Promise(setImmediate);
   const current = app.render();
-  assert.equal(current.transfers.length, 0);
+  assert.equal(current.transferStore.getSnapshot().length, 0);
   assert.equal(current.history[0].status, 'failed');
 });
 
@@ -141,8 +155,9 @@ test('queued sends remain cancellable and active transfers stay above the queue'
   progress('A', 'queued');
   progress('B', 'queued');
   progress('C', 'transferring');
-  const order = () => Array.from(app.render().transfers, item => item.transferId);
+  const order = () => Array.from(app.render().transferStore.getSnapshot(), item => item.transferId);
   assert.deepEqual(order(), ['C', 'A', 'B']);
+  assert.equal(app.render().transferStore.getFirstForPeer('peer').transferId, 'C');
 
   app.bridge.cancelFileTransfer = async id => {
     assert.equal(id, 'A');
@@ -154,8 +169,8 @@ test('queued sends remain cancellable and active transfers stay above the queue'
   assert.equal(app.render().history[0].status, 'cancelled');
   progress('B', 'connecting');
   progress('B', 'waiting');
-  assert.equal(app.render().transfers.find(item => item.transferId === 'B').stage, 'waiting');
-  assert.equal(app.render().transfers.length, 2);
+  assert.equal(app.render().transferStore.getSnapshot().find(item => item.transferId === 'B').stage, 'waiting');
+  assert.equal(app.render().transferStore.getSnapshot().length, 2);
 });
 
 for (const accepted of [true, false]) {
@@ -177,3 +192,59 @@ for (const accepted of [true, false]) {
     assert.deepEqual(Array.from(app.render().fileOffers, item => item.transferId), ['X','duplicate']);
   });
 }
+
+test('progress bursts publish one snapshot per frame without changing unrelated transfers', () => {
+  const app = mountApp();
+  const store = app.render().transferStore;
+  const progress = (id, transferred) => app.emit('onFileTransferProgress', {
+    ...offer(id), size: 100, direction: 'sent', stage: 'transferring', transferred, bytesPerSecond: 1,
+  });
+  progress('A', 0);
+  progress('B', 0);
+  const original = store.getSnapshot();
+  let updates = 0;
+  const stop = store.subscribe(() => updates++);
+  for (let i = 1; i <= 20; i++) progress('A', i);
+  assert.equal(store.getSnapshot(), original);
+  assert.equal(app.pendingFrames(), 1);
+  app.paint();
+  assert.equal(updates, 1);
+  assert.equal(store.getCount(), 2);
+  assert.equal(store.getSnapshot()[0].transferred, 20);
+  assert.equal(store.getSnapshot()[1], original[1]);
+  assert.equal(original[0].transferred, 0);
+  stop();
+  progress('B', 1);
+  app.paint();
+  assert.equal(updates, 1);
+});
+
+test('pause and completion supersede pending frames and never resurrect a transfer', () => {
+  const app = mountApp();
+  const store = app.render().transferStore;
+  const progress = (stage, transferred) => app.emit('onFileTransferProgress', {
+    ...offer('A'), size: 100, direction: 'sent', stage, transferred, bytesPerSecond: 1,
+  });
+  progress('transferring', 0);
+  progress('transferring', 5);
+  progress('paused', 5);
+  assert.equal(store.getSnapshot()[0].stage, 'paused');
+  assert.equal(app.pendingFrames(), 0);
+  progress('transferring', 5);
+  progress('transferring', 100);
+  app.emit('onFileTransferResult', result('completed', 'sent'));
+  assert.equal(store.getCount(), 0);
+  app.paint();
+  assert.equal(store.getCount(), 0);
+  assert.equal(app.render().history.length, 1);
+});
+
+test('unmount cancels scheduled progress updates', () => {
+  const app = mountApp();
+  const progress = { ...offer('A'), stage: 'transferring', direction: 'sent', transferred: 0 };
+  app.emit('onFileTransferProgress', progress);
+  app.emit('onFileTransferProgress', { ...progress, transferred: 1 });
+  assert.equal(app.pendingFrames(), 1);
+  app.unmount();
+  assert.equal(app.pendingFrames(), 0);
+});

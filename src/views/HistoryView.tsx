@@ -1,6 +1,6 @@
-import { useEffect, useState } from "react";
+import { memo, useEffect, useState } from "react";
 
-import { TRANSFER_STATUS_LABELS, formatTime } from "../lib/format";
+import { TRANSFER_STATUS_LABELS, createTimeFormatter } from "../lib/format";
 import { groupHistoryByDay, type HistoryFilter } from "../lib/historyGroups";
 import type { NeloaState } from "../lib/useNeloa";
 import type { TransferRecord } from "../types";
@@ -25,6 +25,8 @@ export function HistoryView({ app }: { app: NeloaState }) {
   const [query, setQuery] = useState("");
   const [confirmClear, setConfirmClear] = useState(false);
   const groups = groupHistoryByDay(app.history, filter, undefined, query);
+  // Share one formatter across rows while picking up time zone changes on re-render.
+  const formatTime = createTimeFormatter();
   const counts: Record<HistoryFilter, number> = {
     all: app.history.length,
     sent: app.history.filter((record) => record.direction === "sent").length,
@@ -131,62 +133,81 @@ export function HistoryView({ app }: { app: NeloaState }) {
             <span>{group.records.length} 条</span>
           </h2>
           <ul className="record-list">
-            {group.records.map((record) => {
-              const detailLine = `${formatTime(record.atMs)} · ${record.direction === "sent" ? "发给" : "来自"} ${record.peer} · ${record.detail}`;
-              const retryable = record.kind === "file"
-                && record.status
-                && record.status !== "completed"
-                && record.direction === "sent"
-                && Boolean(record.path);
-              const revealable = app.shell === "desktop"
-                && record.kind === "file"
-                && record.status === "completed"
-                && record.direction === "received"
-                && Boolean(record.path);
-
-              return (
-                <li className="record" key={record.id}>
-                  <span className={cx("record-direction", record.direction, record.status)}>
-                    <Icon name={record.direction === "sent" ? "sent" : "received"} />
-                  </span>
-                  <div className="record-body">
-                    <strong className="truncate" title={record.name}>{record.name}</strong>
-                    <span className="truncate" title={detailLine}>{detailLine}</span>
-                  </div>
-                  <div className="record-actions">
-                    {retryable && (
-                      <Button size="sm" onClick={() => app.retryTransfer(record)}>
-                        重试
-                      </Button>
-                    )}
-                    {revealable && (
-                      <Button
-                        size="sm"
-                        aria-label={`在文件管理器中显示 ${record.name}`}
-                        onClick={() => void app.revealHistoryItem(record)}
-                      >
-                        <Icon name="folder" size={14} />
-                        显示
-                      </Button>
-                    )}
-                    <Badge tone={statusTone(record)}>
-                      {record.kind === "file" && record.status
-                        ? TRANSFER_STATUS_LABELS[record.status]
-                        : "已加密"}
-                    </Badge>
-                    <IconButton
-                      icon="trash"
-                      className="record-delete"
-                      label={`删除 ${record.name} 的记录`}
-                      onClick={() => app.removeHistoryRecord(record.id)}
-                    />
-                  </div>
-                </li>
-              );
-            })}
+            {group.records.map(record => (
+              <HistoryRow
+                key={record.id}
+                record={record}
+                time={formatTime(record.atMs)}
+                shell={app.shell}
+                retryTransfer={app.retryTransfer}
+                revealHistoryItem={app.revealHistoryItem}
+                removeHistoryRecord={app.removeHistoryRecord}
+              />
+            ))}
           </ul>
         </section>
       ))}
     </div>
   );
 }
+
+type HistoryRowProps = Pick<NeloaState, "shell" | "retryTransfer" | "revealHistoryItem" | "removeHistoryRecord"> & {
+  record: TransferRecord;
+  time: string;
+};
+
+const HistoryRow = memo(function HistoryRow({
+  record, time, shell, retryTransfer, revealHistoryItem, removeHistoryRecord,
+}: HistoryRowProps) {
+  const detailLine = `${time} · ${record.direction === "sent" ? "发给" : "来自"} ${record.peer} · ${record.detail}`;
+  const retryable = record.kind === "file"
+    && record.status
+    && record.status !== "completed"
+    && record.direction === "sent"
+    && Boolean(record.path);
+  const revealable = shell === "desktop"
+    && record.kind === "file"
+    && record.status === "completed"
+    && record.direction === "received"
+    && Boolean(record.path);
+
+  return (
+    <li className="record">
+      <span className={cx("record-direction", record.direction, record.status)}>
+        <Icon name={record.direction === "sent" ? "sent" : "received"} />
+      </span>
+      <div className="record-body">
+        <strong className="truncate" title={record.name}>{record.name}</strong>
+        <span className="truncate" title={detailLine}>{detailLine}</span>
+      </div>
+      <div className="record-actions">
+        {retryable && (
+          <Button size="sm" onClick={() => retryTransfer(record)}>
+            重试
+          </Button>
+        )}
+        {revealable && (
+          <Button
+            size="sm"
+            aria-label={`在文件管理器中显示 ${record.name}`}
+            onClick={() => void revealHistoryItem(record)}
+          >
+            <Icon name="folder" size={14} />
+            显示
+          </Button>
+        )}
+        <Badge tone={statusTone(record)}>
+          {record.kind === "file" && record.status
+            ? TRANSFER_STATUS_LABELS[record.status]
+            : "已加密"}
+        </Badge>
+        <IconButton
+          icon="trash"
+          className="record-delete"
+          label={`删除 ${record.name} 的记录`}
+          onClick={() => removeHistoryRecord(record.id)}
+        />
+      </div>
+    </li>
+  );
+});

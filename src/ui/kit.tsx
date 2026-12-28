@@ -4,10 +4,12 @@ import {
   useLayoutEffect,
   useRef,
   useState,
+  useSyncExternalStore,
   type ButtonHTMLAttributes,
   type ReactNode,
 } from "react";
 
+import type { TransferStore } from "../lib/transferStore";
 import type { Shell } from "../types";
 import { Icon, deviceIcon, type IconName } from "./icons";
 
@@ -65,6 +67,17 @@ export function DiscoveryRefresh({ refresh, className }: {
 }
 
 /* ---------- state indicators ---------- */
+
+export function TransferCount({ store }: { store: TransferStore }) {
+  const count = useSyncExternalStore(store.subscribe, store.getCount);
+  const mobile = useShell() === "mobile";
+  if (!count) return null;
+  return (
+    <span className={mobile ? "tabbar-badge" : "sidebar-nav-badge"} aria-label={`${count} 个传输进行中`}>
+      {mobile && count > 99 ? "99+" : count}
+    </span>
+  );
+}
 
 export function Badge({ tone = "neutral", children }: { tone?: Tone; children: ReactNode }) {
   return <span className={cx("badge", `tone-${tone}`)}>{children}</span>;

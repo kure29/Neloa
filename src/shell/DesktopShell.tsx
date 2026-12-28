@@ -3,7 +3,7 @@ import { useEffect, useState, type MouseEvent as ReactMouseEvent } from "react";
 import { onWindowMaximizedChange, performWindowAction, startWindowDragging } from "../bridge";
 import type { NeloaState } from "../lib/useNeloa";
 import { Icon } from "../ui/icons";
-import { BrandMark, StatusDot, cx } from "../ui/kit";
+import { BrandMark, StatusDot, TransferCount, cx } from "../ui/kit";
 import { Overlays } from "../ui/overlays";
 import { DeviceList } from "../views/DevicePane";
 import { CurrentView, TABS } from "../views";
@@ -78,7 +78,6 @@ export function DesktopShell({ app }: { app: NeloaState }) {
     return () => window.removeEventListener("keydown", handleShortcut);
   }, [app.setView]);
 
-  const activeTransfers = app.transfers.length;
   const presence = app.discovery.error
     ? "发现服务异常"
     : !app.discovery.active
@@ -147,11 +146,7 @@ export function DesktopShell({ app }: { app: NeloaState }) {
               >
                 <Icon name={tab.icon} size={17} />
                 {tab.label}
-                {tab.id === "history" && activeTransfers > 0 && (
-                  <span className="sidebar-nav-badge" aria-label={`${activeTransfers} 个传输进行中`}>
-                    {activeTransfers}
-                  </span>
-                )}
+                {tab.id === "history" && <TransferCount store={app.transferStore} />}
               </button>
             );
           })}
