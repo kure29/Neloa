@@ -12,3 +12,9 @@ PRODUCT_BUNDLE_IDENTIFIER = com.kure29.neloa
 
 // The copyright displayed in application information
 PRODUCT_COPYRIGHT = Copyright © 2026 com.kure29. All rights reserved.
+
+// These must be Runner target settings. The project enables dead stripping,
+// but Dart looks up Rust symbols at runtime without native references.
+OTHER_LDFLAGS = $(inherited) -force_load "$(SRCROOT)/../rust/target/macos/libneloa_lib.a" -framework CoreBluetooth -framework Security -framework SystemConfiguration -framework Foundation
+DEAD_CODE_STRIPPING = NO
+STRIP_STYLE = non-global
