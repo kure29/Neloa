@@ -8,11 +8,16 @@ pub(crate) const CAPABILITY_PEER_TO_PEER_WIFI: &str = "transport-peer-to-peer-wi
 pub(crate) const CAPABILITY_BLUETOOTH: &str = "transport-bluetooth";
 pub(crate) const CAPABILITIES: &[&str] = &[
     "discovery",
+    "quic-multi-v1",
     "pairing",
     "noise-xx",
     "test-message",
+    "lan-speed-v1",
     "file-transfer",
     "streaming-file-hash",
+    "file-batch-v1",
+    "resume-prefix-v1",
+    "file-pause-v1",
     "clipboard-text",
 ];
 
@@ -113,6 +118,7 @@ pub(crate) struct DiscoverySnapshot {
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct SelectedFile {
+    pub folder: bool,
     pub path: String,
     pub name: String,
     pub size: u64,
@@ -200,9 +206,26 @@ pub(crate) struct TestMessageEvent {
     pub at_ms: u128,
 }
 
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub(crate) struct BatchItem {
+    pub name: String,
+    pub size: u64,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub(crate) struct FileBatch {
+    pub id: String,
+    pub index: usize,
+    pub files: Vec<BatchItem>,
+}
+
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct FileOfferEvent {
+    pub destination: String,
+    pub available_bytes: Option<u64>,
+    pub resumable: bool,
+    pub batch: Option<FileBatch>,
     pub transfer_id: String,
     pub peer_id: String,
     pub peer_name: String,
@@ -220,6 +243,7 @@ pub(crate) struct FileTransferProgress {
     pub name: String,
     pub direction: String,
     pub stage: String,
+    pub can_pause: bool,
     pub transferred: u64,
     pub size: u64,
     pub bytes_per_second: u64,

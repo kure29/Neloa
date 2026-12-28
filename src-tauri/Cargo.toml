@@ -1,6 +1,6 @@
 [package]
 name = "neloa"
-version = "0.1.13"
+version = "0.1.14"
 description = "Local-first encrypted file and clipboard transfer"
 authors = ["Neloa contributors"]
 edition = "2021"
@@ -16,16 +16,18 @@ tauri-build = { version = "2.6.3", features = [] }
 [dependencies]
 hex = "0.4.3"
 hostname = "0.4.1"
+fs2 = "0.4.3"
 futures-util = "0.3.31"
 neloa-relay-protocol = { path = "../crates/neloa-relay-protocol" }
 parking_lot = "0.12.4"
 quinn = { version = "0.11.11", default-features = false, features = ["runtime-tokio", "rustls-ring"] }
 rcgen = "0.14.5"
 rustls = { version = "0.23.34", default-features = false, features = ["std", "ring"] }
+socket2 = "0.6.5"
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
 sha2 = "0.11.0"
-snow = "0.10.0"
+snow = { version = "0.10.0", features = ["ring-accelerated"] }
 tauri = { version = "2.11.5", features = ["macos-private-api"] }
 tauri-plugin-clipboard-manager = "2.3.3"
 tauri-plugin-dialog = "2.7.2"
@@ -49,6 +51,8 @@ mdns-sd = "0.21.2"
 tauri = { version = "2.11.5", features = ["tray-icon"] }
 
 [target.'cfg(not(any(target_os = "android", target_os = "ios")))'.dependencies]
+walkdir = "2.5"
+zip = { version = "4.6", default-features = false }
 keyring = "4.2.0"
 
 [target.'cfg(any(target_os = "macos", target_os = "ios"))'.dependencies]

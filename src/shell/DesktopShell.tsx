@@ -16,11 +16,12 @@ import { CurrentView, TABS } from "../views";
 function beginDrag(event: ReactMouseEvent<HTMLElement>) {
   if (event.button !== 0) return;
   if ((event.target as HTMLElement).closest("button, nav, [data-no-drag]")) return;
-  if (event.detail === 2) {
-    void performWindowAction("maximize");
-    return;
-  }
   void startWindowDragging();
+}
+
+function toggleMaximize(event: ReactMouseEvent<HTMLElement>) {
+  if ((event.target as HTMLElement).closest("button, nav, [data-no-drag]")) return;
+  void performWindowAction("maximize");
 }
 
 /**
@@ -94,7 +95,7 @@ export function DesktopShell({ app }: { app: NeloaState }) {
 
       <aside className="sidebar" aria-label="设备与导航">
         {/* The sidebar's top strip is the window's drag handle on its side. */}
-        <div className="sidebar-top" onMouseDown={beginDrag}>
+        <div className="sidebar-top" onMouseDown={beginDrag} onDoubleClick={toggleMaximize}>
           {isMac ? (
             <div className="traffic-lights" aria-label="窗口控制">
               <button
@@ -103,9 +104,7 @@ export function DesktopShell({ app }: { app: NeloaState }) {
                 aria-label="关闭窗口"
                 onClick={() => void performWindowAction("close")}
               >
-                <svg viewBox="0 0 8 8" width="8" height="8" aria-hidden="true">
-                  <path d="M2 2l4 4M6 2L2 6" />
-                </svg>
+                <span className="traffic-glyph" aria-hidden="true">×</span>
               </button>
               <button
                 type="button"
@@ -113,9 +112,7 @@ export function DesktopShell({ app }: { app: NeloaState }) {
                 aria-label="最小化窗口"
                 onClick={() => void performWindowAction("minimize")}
               >
-                <svg viewBox="0 0 8 8" width="8" height="8" aria-hidden="true">
-                  <path d="M1.6 4h4.8" />
-                </svg>
+                <span className="traffic-glyph" aria-hidden="true">−</span>
               </button>
               <button
                 type="button"
@@ -123,9 +120,7 @@ export function DesktopShell({ app }: { app: NeloaState }) {
                 aria-label="最大化窗口"
                 onClick={() => void performWindowAction("maximize")}
               >
-                <svg viewBox="0 0 8 8" width="8" height="8" aria-hidden="true">
-                  <path d="M2 5.2L5.2 2M3.3 2h1.9v1.9M4.7 6H2.8V4.1" />
-                </svg>
+                <span className="traffic-glyph" aria-hidden="true">+</span>
               </button>
             </div>
           ) : (
@@ -164,7 +159,7 @@ export function DesktopShell({ app }: { app: NeloaState }) {
 
         <button
           type="button"
-          className={cx("sidebar-me", app.view === "settings" && "active")}
+          className="sidebar-me"
           title="在设置中修改本机名称"
           onClick={() => app.setView("settings")}
         >
@@ -177,7 +172,7 @@ export function DesktopShell({ app }: { app: NeloaState }) {
       </aside>
 
       <div className="desktop-main">
-        <div className="main-top" onMouseDown={beginDrag}>
+        <div className="main-top" onMouseDown={beginDrag} onDoubleClick={toggleMaximize}>
           {!isMac && (
             <div className="window-controls">
               <button aria-label="最小化窗口" onClick={() => void performWindowAction("minimize")}>

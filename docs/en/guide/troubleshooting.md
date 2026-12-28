@@ -72,3 +72,7 @@ The two protocol ranges do not overlap, or the peer lacks a capability this oper
 - Text above 8 KB, or matching a sensitive-content marker, **is not sent by design**.
 - On mobile, sync only runs while the app is in the foreground.
 - Content already on the clipboard when you enable the feature is not sent; only newly copied text is.
+
+## How can I measure LAN throughput?
+
+Select a paired device and choose LAN. If both devices support speed tests, press the pulse icon beside the route picker. The app sends 12 MiB of encrypted test data directly and shows the average upload rate after acknowledgement. No test file is saved. The result includes encryption and network congestion but excludes connection setup and disk I/O. Each device runs one test at a time with a 30-second timeout.

@@ -1,36 +1,26 @@
-import { useEffect, useState, type FormEvent } from "react";
+import { useState, type FormEvent } from "react";
 
 import { errorMessage, platformLabel } from "../lib/format";
 import type { NeloaState } from "../lib/useNeloa";
 import type { TrustedDevice } from "../types";
 import { Button, DeviceAvatar, Sheet } from "./kit";
 
-/**
- * Local-only alias editor for a trusted device. Unlike the pairing and
- * file-offer sheets this is not a security decision, so Escape and backdrop
- * click dismiss it and the input receives focus on open.
- */
-export function AliasSheet({
+export function AliasEditorSheet({
   app,
   device,
   onClose,
 }: {
   app: NeloaState;
-  device: TrustedDevice | null;
+  device: TrustedDevice;
   onClose: () => void;
 }) {
-  const [alias, setAlias] = useState("");
+  const [alias, setAlias] = useState(device.alias?.trim() ?? "");
   const [error, setError] = useState("");
-
-  useEffect(() => {
-    setAlias(device?.alias?.trim() ?? "");
-    setError("");
-  }, [device]);
-
-  if (!device || app.pairing || app.fileOffers.length > 0) return null;
-
   const busy = app.busyAction === "alias";
-  const originalAlias = device.alias?.trim() ?? "";
+
+  const handleDismiss = () => {
+    if (!busy) onClose();
+  };
 
   const handleSubmit = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
@@ -53,11 +43,7 @@ export function AliasSheet({
   };
 
   return (
-    <Sheet
-      labelledBy="alias-sheet-title"
-      className="sheet-alias"
-      onDismiss={busy ? undefined : onClose}
-    >
+    <Sheet labelledBy="alias-sheet-title" className="sheet-alias" onDismiss={handleDismiss}>
       <div className="sheet-head">
         <DeviceAvatar platform={device.platform} size={42} />
         <div>
@@ -65,7 +51,6 @@ export function AliasSheet({
           <p>{device.name} · {platformLabel(device.platform)}</p>
         </div>
       </div>
-
       <form
         className="alias-form"
         aria-busy={busy}
@@ -74,7 +59,7 @@ export function AliasSheet({
         <label className="setting-field">
           <span>在这台设备上显示为</span>
           <input
-            data-autofocus
+            data-autofocus=""
             value={alias}
             autoComplete="off"
             maxLength={32}
@@ -91,8 +76,7 @@ export function AliasSheet({
             <small className="setting-field-error" role="alert">{error}</small>
           )}
         </label>
-
-        {originalAlias && (
+        {device.alias?.trim() && (
           <Button
             type="button"
             variant="ghost"
@@ -107,15 +91,14 @@ export function AliasSheet({
             恢复原名称
           </Button>
         )}
-
         <div className="sheet-actions">
-          <Button type="button" disabled={busy} onClick={onClose}>
+          <Button type="button" disabled={busy} onClick={handleDismiss}>
             取消
           </Button>
           <Button
             type="submit"
             variant="primary"
-            disabled={busy || alias.trim() === originalAlias}
+            disabled={busy || alias.trim() === (device.alias?.trim() ?? "")}
           >
             {busy ? "保存中…" : "保存备注"}
           </Button>

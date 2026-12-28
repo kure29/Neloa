@@ -19,7 +19,7 @@ Android releases provide an ARM64 APK for mainstream physical devices. The APK i
 
 - iOS and Android use the same React interface, Noise XX identity authentication, QUIC file protocol, and trust data format as the desktop clients.
 - The Android device private key is stored in the Android Keystore; iOS uses the Keychain.
-- Android `content://` files returned by the system file picker can be read. Selecting one only reads its metadata; the file is copied into the app cache when you press send, and the cached copy is deleted once the transfer completes, fails, or is cancelled.
+- On Android, selection only reads metadata. Neloa streams complete, seekable regular files of known size directly. For pipes, streams of unknown length and file slices, it copies the selected bytes into an anonymous file in the app cache. Closing the file releases the space.
 - The iOS file picker explicitly uses copy mode, so the security scope cannot expire during an asynchronous transfer.
 - Android declares the network, Wi-Fi, and multicast permissions and holds the mDNS multicast lock while the Activity is alive.
 - The current source supports Android-to-Android Wi-Fi Direct. Native DNS-SD discovery and system group formation feed the existing UDP 48631 QUIC and Noise XX stack. It does not require both devices to join the same LAN and does not support desktop or iOS peers.
@@ -126,6 +126,12 @@ For a first pass, use one phone and the current Mac, in this order:
 6. Test pause/resume, a text longer than 8 KB, and text containing `-----BEGIN PRIVATE KEY-----`; the latter two should stay local.
 7. Move the app to the background and confirm the product never promises continuous clipboard monitoring; continue testing after returning to the foreground.
 8. If something fails, open Settings → Connection → Connection status on both ends first and record the OS version, network type, failure direction, and error message.
+
+## Android large file checks
+
+1. Select a large local video. Compare app cache usage before sending and when the offer arrives. The cache should not grow by the size of the video.
+2. Accept the transfer and compare file sizes and SHA-256 digests. Repeat with rejection and cancellation and check that the original still opens.
+3. Select content from a provider that returns a pipe or a file slice. Confirm that only the selected bytes arrive and that the app releases the temporary storage afterwards.
 
 ## Android Wi-Fi Direct acceptance
 

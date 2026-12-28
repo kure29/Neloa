@@ -1,15 +1,18 @@
 import { useEffect, useState, type FormEvent, type ReactNode } from "react";
 
+import { receiveDirectory } from "../bridge";
 import { errorMessage, formatBytes, formatTime, platformLabel } from "../lib/format";
+import type { ThemePreference } from "../lib/theme";
 import type { NeloaState } from "../lib/useNeloa";
 import type { DiagnosticState, TrustedDevice } from "../types";
-import { AliasSheet } from "../ui/AliasSheet";
+import { AliasEditorSheet } from "../ui/AliasEditorSheet";
 import { Icon } from "../ui/icons";
 import {
   Badge,
   Button,
   Card,
   DeviceAvatar,
+  IconButton,
   PageHeader,
   SectionTitle,
   StatusDot,
@@ -17,7 +20,6 @@ import {
   cx,
   type Tone,
 } from "../ui/kit";
-import { TRANSPORT_LABELS } from "../ui/transport";
 
 const CHECK_TONE: Record<DiagnosticState, Tone> = {
   ok: "ok",
@@ -42,6 +44,12 @@ const CHECK_DISPLAY_LABEL: Record<string, string> = {
   relay: "自建中继",
 };
 
+const THEME_OPTIONS: Array<{ id: ThemePreference; label: string }> = [
+  { id: "system", label: "跟随系统" },
+  { id: "light", label: "浅色" },
+  { id: "dark", label: "深色" },
+];
+
 function Row({
   title,
   description,
@@ -62,12 +70,56 @@ function Row({
   );
 }
 
+function ReceiveDirectorySettings() {
+  const [directory, setDirectory] = useState<{ path: string; custom: boolean }>();
+  const [problem, setProblem] = useState("");
+  const [busy, setBusy] = useState(false);
+  useEffect(() => {
+    let active = true;
+    void receiveDirectory("get").then(value => {
+      if (active) setDirectory(value);
+    }).catch(error => { if (active) setProblem(errorMessage(error)); });
+    return () => { active = false; };
+  }, []);
+  async function update(action: "choose" | "reset") {
+    setBusy(true);
+    try {
+      setDirectory(await receiveDirectory(action));
+      setProblem("");
+    } catch (error) {
+      setProblem(errorMessage(error));
+    } finally {
+      setBusy(false);
+    }
+  }
+  return (
+    <>
+      <SectionTitle title="接收文件" />
+      <Card>
+        <Row title="保存位置" description={<span className="receive-path">{directory?.path}</span>}>
+          <Button size="sm" disabled={busy} onClick={() => void update("choose")}>选择目录</Button>
+          {(directory?.custom || problem) && <Button size="sm" disabled={busy} onClick={() => void update("reset")}>恢复默认</Button>}
+        </Row>
+        {problem && <p role="alert" className="setting-field-error">{problem}</p>}
+      </Card>
+    </>
+  );
+}
+
 export function SettingsView({ app }: { app: NeloaState }) {
   const { security, clipboard, relay, diagnostics, lastClipboardEvent } = app;
   const [deviceName, setDeviceName] = useState(app.local?.name ?? "");
   const [deviceNameError, setDeviceNameError] = useState("");
+  const fingerprint = security.network.identityFingerprint;
+  const copyFingerprint = async () => {
+    try {
+      await navigator.clipboard.writeText(fingerprint);
+      app.showToast("已复制本机身份指纹", "ok");
+    } catch {
+      app.showToast("无法访问剪贴板，请选中指纹手动复制", "warn");
+    }
+  };
   const [deviceNameSaved, setDeviceNameSaved] = useState(false);
-  const [fingerprintCopied, setFingerprintCopied] = useState(false);
   const [relayEnabled, setRelayEnabled] = useState(relay.enabled);
   const [relayUrl, setRelayUrl] = useState(relay.url);
   const [relayToken, setRelayToken] = useState("");
@@ -107,12 +159,6 @@ export function SettingsView({ app }: { app: NeloaState }) {
   }, [deviceNameSaved]);
 
   useEffect(() => {
-    if (!fingerprintCopied) return;
-    const timer = window.setTimeout(() => setFingerprintCopied(false), 1800);
-    return () => window.clearTimeout(timer);
-  }, [fingerprintCopied]);
-
-  useEffect(() => {
     if (!relaySaved) return;
     const timer = window.setTimeout(() => setRelaySaved(false), 1800);
     return () => window.clearTimeout(timer);
@@ -123,17 +169,6 @@ export function SettingsView({ app }: { app: NeloaState }) {
     const timer = window.setTimeout(() => setConfirmRevokeId(null), 3000);
     return () => window.clearTimeout(timer);
   }, [confirmRevokeId]);
-
-  const copyFingerprint = async () => {
-    const fp = security.network.identityFingerprint;
-    if (!fp || fp === "读取中…") return;
-    try {
-      await navigator.clipboard.writeText(fp);
-      setFingerprintCopied(true);
-    } catch {
-      app.showToast("无法复制到剪贴板，请手动选中复制", "warn");
-    }
-  };
 
   const submitDeviceName = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
@@ -206,17 +241,43 @@ export function SettingsView({ app }: { app: NeloaState }) {
     setRelayEditing(!relayConfigured);
   };
 
-  const hasFingerprint = Boolean(
-    security.network.identityFingerprint && security.network.identityFingerprint !== "读取中…",
-  );
+  const handleRelaySwitchToggle = () => {
+    const nextEnabled = !relayEnabled;
+    setRelayFormError("");
+    setRelaySaved(false);
 
-  const activeAliasDevice = trustedDeviceEditor
-    ? app.trustedDevicesById.get(trustedDeviceEditor.id) ?? null
-    : null;
+    // Turning off an active relay, or turning back on an already-configured
+    // relay, applies immediately — matching the clipboard switch's behavior.
+    if (!nextEnabled && relay.enabled) {
+      setRelayEnabled(false);
+      setRelayToken("");
+      setShowRelayToken(false);
+      setRelayEditing(false);
+      void app.configureRelay(false, relay.url, "").catch((error) => {
+        setRelayEnabled(true);
+        setRelayFormError(errorMessage(error));
+      });
+      return;
+    }
+
+    if (nextEnabled && relayConfigured && !relayDirty) {
+      setRelayEnabled(true);
+      setRelayEditing(false);
+      void app.configureRelay(true, relay.url, "").catch((error) => {
+        setRelayEnabled(false);
+        setRelayEditing(true);
+        setRelayFormError(errorMessage(error));
+      });
+      return;
+    }
+
+    setRelayEnabled(nextEnabled);
+    setRelayEditing(nextEnabled);
+  };
 
   return (
     <div className="page">
-      <PageHeader title="设置" subtitle="本机名称、剪贴板、连接与已信任的设备" />
+      <PageHeader title="设置" subtitle="本机名称、外观、剪贴板、连接与已信任的设备" />
       <SectionTitle title="本机" />
       <Card>
         <form
@@ -265,26 +326,40 @@ export function SettingsView({ app }: { app: NeloaState }) {
             )}
           </div>
         </form>
-        <Row
-          title="本机身份指纹"
-          description={(
-            <code className="selectable">{security.network.identityFingerprint}</code>
-          )}
-        >
+        <Row title="本机身份指纹" description={<code className="selectable">{fingerprint}</code>}>
           <Button
-            type="button"
             size="sm"
             variant="ghost"
-            className={cx(fingerprintCopied && "btn-confirmed")}
-            disabled={!hasFingerprint}
+            disabled={!fingerprint || fingerprint === "读取中…"}
             onClick={() => void copyFingerprint()}
           >
-            <Icon name={fingerprintCopied ? "check" : "copy"} size={14} />
-            {fingerprintCopied ? "已复制" : "复制"}
+            <Icon name="copy" size={14} />
+            复制
           </Button>
         </Row>
+
+        <div className="row theme-row">
+          <div className="row-body">
+            <strong>外观</strong>
+            <span>选择界面的浅色或深色主题</span>
+          </div>
+          <div className="segmented" role="group" aria-label="界面外观">
+            {THEME_OPTIONS.map((option) => (
+              <button
+                key={option.id}
+                type="button"
+                className={cx("segment", app.theme === option.id && "active")}
+                aria-pressed={app.theme === option.id}
+                onClick={() => app.setTheme(option.id)}
+              >
+                {option.label}
+              </button>
+            ))}
+          </div>
+        </div>
       </Card>
 
+      {app.platform !== "android" && app.platform !== "ios" && <ReceiveDirectorySettings />}
       <SectionTitle
         title="剪贴板同步"
         meta={clipboard.enabled ? "已开启" : "已关闭"}
@@ -319,7 +394,9 @@ export function SettingsView({ app }: { app: NeloaState }) {
                   : "warn"}
             />
             <div className="row-body">
-              <strong className="truncate">{lastClipboardEvent.message}</strong>
+              <strong className="truncate" title={lastClipboardEvent.message}>
+                {lastClipboardEvent.message}
+              </strong>
               <span className="truncate">
                 {lastClipboardEvent.peerName} · {formatBytes(lastClipboardEvent.bytes)} ·{" "}
                 {formatTime(lastClipboardEvent.atMs)}
@@ -352,12 +429,7 @@ export function SettingsView({ app }: { app: NeloaState }) {
                 checked={relayEnabled}
                 disabled={app.busyAction === "relay"}
                 label={relayEnabled ? "关闭自建中继" : "启用自建中继"}
-                onChange={() => {
-                  setRelayEnabled((enabled) => !enabled);
-                  setRelayEditing(true);
-                  setRelayFormError("");
-                  setRelaySaved(false);
-                }}
+                onChange={handleRelaySwitchToggle}
               />
             </div>
 
@@ -382,7 +454,7 @@ export function SettingsView({ app }: { app: NeloaState }) {
                 </label>
                 <div className="setting-field">
                   <label htmlFor="relay-token-input">访问令牌</label>
-                  <div className="password-input-wrap">
+                  <div className="input-with-action">
                     <input
                       id="relay-token-input"
                       type={showRelayToken ? "text" : "password"}
@@ -399,15 +471,13 @@ export function SettingsView({ app }: { app: NeloaState }) {
                         setRelaySaved(false);
                       }}
                     />
-                    <button
+                    <IconButton
                       type="button"
-                      className="icon-btn password-toggle"
-                      aria-label={showRelayToken ? "隐藏访问令牌" : "显示访问令牌"}
-                      title={showRelayToken ? "隐藏访问令牌" : "显示访问令牌"}
-                      onClick={() => setShowRelayToken((value) => !value)}
-                    >
-                      <Icon name={showRelayToken ? "eyeOff" : "eye"} size={16} />
-                    </button>
+                      className="input-action-btn"
+                      icon={showRelayToken ? "eyeOff" : "eye"}
+                      label={showRelayToken ? "隐藏访问令牌" : "显示访问令牌"}
+                      onClick={() => setShowRelayToken((visible) => !visible)}
+                    />
                   </div>
                   <small id="relay-token-hint">令牌只保存在系统凭据库，不会在连接状态中显示。</small>
                 </div>
@@ -422,9 +492,11 @@ export function SettingsView({ app }: { app: NeloaState }) {
 
             {relayDirty || (relayEnabled && relayEditing) ? (
               <div className="relay-actions">
-                <span>关闭中继不会影响局域网直连。</span>
+                <span className={cx(relayDirty && "tone-warn")}>
+                  {relayDirty ? "有未保存的更改，保存后生效。" : "关闭中继不会影响局域网直连。"}
+                </span>
                 <div className="relay-action-buttons">
-                  {relayConfigured && (
+                  {(relayConfigured || !relay.enabled) && (
                     <Button
                       type="button"
                       variant="ghost"
@@ -456,7 +528,7 @@ export function SettingsView({ app }: { app: NeloaState }) {
                   setRelaySaved(false);
                 }}
               >
-                <span className="truncate">
+                <span className="truncate" title={relay.url || undefined}>
                   {relay.url || "尚未配置中继地址"}
                 </span>
                 <strong>
@@ -594,9 +666,7 @@ export function SettingsView({ app }: { app: NeloaState }) {
           security.trustedDevices.map((device) => {
             const online = app.discovery.peers.some((peer) => peer.id === device.id);
             const armed = confirmRevokeId === device.id;
-            const routeText = device.transportPreference !== "ask"
-              ? ` · ${TRANSPORT_LABELS[device.transportPreference]}`
-              : "";
+            const subtitle = `${device.alias?.trim() ? `${device.name} · ` : ""}${platformLabel(device.platform)} · ${online ? "在线" : "离线"} · 最近连接 ${formatTime(device.lastVerifiedMs)}`;
             return (
               <div className="row" key={device.id}>
                 <DeviceAvatar platform={device.platform} size={38} online={online} trusted />
@@ -604,10 +674,8 @@ export function SettingsView({ app }: { app: NeloaState }) {
                   <strong className="truncate" title={device.alias?.trim() || device.name}>
                     {device.alias?.trim() || device.name}
                   </strong>
-                  <span className="truncate">
-                    {device.alias?.trim() && `${device.name} · `}
-                    {platformLabel(device.platform)}{routeText} · {online ? "在线" : "离线"} · 最近连接{" "}
-                    {formatTime(device.lastVerifiedMs)}
+                  <span className="truncate" title={subtitle}>
+                    {subtitle}
                   </span>
                 </div>
                 <div className="trusted-device-actions">
@@ -629,7 +697,7 @@ export function SettingsView({ app }: { app: NeloaState }) {
                     }}
                   >
                     <Icon name="trash" size={14} />
-                    {armed ? "确认移除" : "移除"}
+                    {armed ? "再点一次移除" : "移除"}
                   </Button>
                 </div>
               </div>
@@ -643,11 +711,13 @@ export function SettingsView({ app }: { app: NeloaState }) {
       )}
       <p className="page-footnote">Neloa {app.local?.version ?? "0.1.13"}</p>
 
-      <AliasSheet
-        app={app}
-        device={activeAliasDevice}
-        onClose={() => setTrustedDeviceEditor(null)}
-      />
+      {trustedDeviceEditor && !app.pairing && app.fileOffers.length === 0 && (
+        <AliasEditorSheet
+          app={app}
+          device={trustedDeviceEditor}
+          onClose={() => setTrustedDeviceEditor(null)}
+        />
+      )}
     </div>
   );
 }

@@ -3,6 +3,7 @@ import {
   useContext,
   useLayoutEffect,
   useRef,
+  useState,
   type ButtonHTMLAttributes,
   type ReactNode,
 } from "react";
@@ -37,6 +38,29 @@ export function IconButton({
     <button className={cx("icon-btn", className)} aria-label={label} title={label} {...rest}>
       <Icon name={icon} />
     </button>
+  );
+}
+
+export function DiscoveryRefresh({ refresh, className }: {
+  refresh: (announce: boolean) => Promise<void>;
+  className?: string;
+}) {
+  const [busy, setBusy] = useState(false);
+  return (
+    <IconButton
+      icon="scan"
+      label="重新查找设备"
+      className={cx(className, busy && "refreshing")}
+      disabled={busy}
+      onClick={async () => {
+        setBusy(true);
+        try {
+          await Promise.all([refresh(true), new Promise(resolve => setTimeout(resolve, 500))]);
+        } finally {
+          setBusy(false);
+        }
+      }}
+    />
   );
 }
 
@@ -149,12 +173,12 @@ export function EmptyState({
   icon,
   title,
   description,
-  action,
+  children,
 }: {
+  children?: ReactNode;
   icon: IconName;
   title: string;
   description: string;
-  action?: ReactNode;
 }) {
   return (
     <div className="empty-state">
@@ -163,7 +187,7 @@ export function EmptyState({
       </span>
       <strong>{title}</strong>
       <p>{description}</p>
-      {action && <div className="empty-state-action">{action}</div>}
+      {children}
     </div>
   );
 }
@@ -236,8 +260,9 @@ export function DeviceAvatar({
  * markup, same children, so the pairing and file-offer flows have one
  * implementation across all three platforms.
  *
- * There is deliberately no dismiss-on-backdrop: both flows are security
- * decisions that must be answered explicitly.
+ * Security-decision sheets omit `onDismiss` so they must be answered
+ * explicitly; form sheets (such as alias editing) pass `onDismiss` to allow
+ * Escape and backdrop dismissal.
  */
 export function Sheet({
   labelledBy,
@@ -247,7 +272,6 @@ export function Sheet({
 }: {
   labelledBy: string;
   className?: string;
-  /** Optional dismiss handler for non-security sheets (Escape & backdrop click). */
   onDismiss?: () => void;
   children: ReactNode;
 }) {
@@ -282,12 +306,13 @@ export function Sheet({
     background.forEach((element) => {
       element.inert = true;
     });
-    const autoFocusTarget = card.querySelector<HTMLElement>("[data-autofocus]");
+    const autoFocusTarget = card.querySelector<HTMLElement>("[data-autofocus]:not(:disabled)");
     (autoFocusTarget ?? card).focus();
 
-    const trapFocus = (event: KeyboardEvent) => {
+    const handleKeyDown = (event: KeyboardEvent) => {
       if (event.key === "Escape" && dismissRef.current) {
         event.preventDefault();
+        event.stopPropagation();
         dismissRef.current();
         return;
       }
@@ -314,9 +339,9 @@ export function Sheet({
       }
     };
 
-    card.addEventListener("keydown", trapFocus);
+    card.addEventListener("keydown", handleKeyDown);
     return () => {
-      card.removeEventListener("keydown", trapFocus);
+      card.removeEventListener("keydown", handleKeyDown);
       background.forEach((element, index) => {
         element.inert = previousInert[index];
       });

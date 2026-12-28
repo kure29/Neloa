@@ -24,7 +24,7 @@ Do not confirm. Cancel the pairing, check that you selected the device you meant
 ## After pairing
 
 - Later sessions must match both the device ID and the stored public key, or the handshake is rejected.
-- Before pairing, explicitly select a route on the devices screen. The choice is stored per peer. The 0.1.13 stable build provides **Local network** and **Relay**; current source builds add Android **Wi-Fi Direct** and Apple **Bluetooth**.
+- Before pairing, explicitly select a route on the devices screen. The choice is stored per peer. The 0.1.14 stable build provides **Local network** and **Relay**. You can also use Android **Wi-Fi Direct** and Apple **Bluetooth**.
 - Pairing survives a restart; you do not compare the code again.
 - Initial pairing does not require a LAN and can use the relay, Android Wi-Fi Direct, or Apple Bluetooth. Every path only carries Noise handshake bytes and never decides whether either side is trusted.
 
@@ -48,3 +48,7 @@ The devices screen only shows devices that are currently online. Settings → De
 ::: tip Deciding whether to revoke
 A device that changed hands, was reinstalled, or that you are no longer sure about should be revoked and paired again. **Pairing is the entire basis of trust**, and revoking it empties that relationship.
 :::
+
+## Check a pairing with a QR code
+
+Show the pairing QR on one device. On the other, choose the QR reader and use the system picker to take or select a picture of the first screen. Only use a code displayed by the device in front of you. The app checks the session ID, role and code locally. Scanning your own code, an old session or unrelated content blocks confirmation. Both people still need to confirm. You can also compare the six digits manually.

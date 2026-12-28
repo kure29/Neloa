@@ -12,7 +12,7 @@ hero:
       text: 第一次使用
       link: /guide/
     - theme: alt
-      text: 下载 0.1.13
+      text: 下载 0.1.14
       link: https://github.com/kure29/Neloa/releases/latest
 
 features:
@@ -32,15 +32,15 @@ features:
 
 ## 当前状态
 
-当前稳定版本为 **0.1.13**，提供 macOS Universal DMG、Windows x64 安装包、Android ARM64 APK 和未签名 iOS IPA。macOS 和 Windows 安装包没有商业代码签名，iOS IPA 需要使用你自己的 Apple 证书重签后才能安装——这些都会在[下载与安装](/guide/install)里逐项说明。
+当前稳定版本为 **0.1.14**，提供 macOS Universal DMG、Windows x64 安装包、Android ARM64 APK 和未签名 iOS IPA。macOS 和 Windows 安装包没有商业代码签名，iOS IPA 需要使用你自己的 Apple 证书重签后才能安装——这些都会在[下载与安装](/guide/install)里逐项说明。
 
 ## 连接方式
 
-- 每台设备都必须明确选择连接方式；0.1.13 稳定版提供「局域网」和「中继」。
+- 每台设备都必须明确选择连接方式；0.1.14 稳定版提供「局域网」和「中继」。
 - Neloa 不会推荐、自动判断或在失败后静默切换路径。
 - 首次配对可以走局域网或中继；无论哪条路径，都要在两端核对并确认六位验证码。
-- 当前源码中的 Android 客户端还可为附近的 Android 设备选择「点对点 Wi-Fi」，不要求接入同一个局域网；此项尚未包含在 0.1.13 下载包中。
-- 当前源码中的 macOS/iOS 客户端还可通过 BLE 发现附近的 Apple 设备并选择「蓝牙」传输；此项也尚未包含在 0.1.13 下载包中。
+- Android 客户端还可为附近的 Android 设备选择「点对点 Wi-Fi」，不要求接入同一个局域网。
+- macOS/iOS 客户端还可通过 BLE 发现附近的 Apple 设备并选择「蓝牙」传输。
 
 ## 这份文档的组织方式
 

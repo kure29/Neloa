@@ -58,3 +58,25 @@ test('formats a record moment against today', () => {
   assert.equal(formatRecordMoment(new Date(2026, 9, 8, 7, 5).getTime(), now), '今天 07:05');
   assert.equal(formatRecordMoment(new Date(2026, 8, 30, 18, 40).getTime(), now), '9月30日 18:40');
 });
+
+test('filters records by search query across name, peer, and detail', () => {
+  const now = new Date(2026, 9, 8, 9);
+  const records = [
+    { id: '1', atMs: at(2026, 10, 8, 8), direction: 'sent', name: 'Report.pdf', detail: '2 MB · 完成', peer: 'MacBook' },
+    { id: '2', atMs: at(2026, 10, 8, 7), direction: 'received', name: 'photo.png', detail: '1 MB · 校验失败', peer: 'Pixel 8' },
+  ];
+
+  assert.deepEqual(
+    groupHistoryByDay(records, 'all', now, 'report').flatMap((g) => g.records.map((r) => r.id)),
+    ['1'],
+  );
+  assert.deepEqual(
+    groupHistoryByDay(records, 'all', now, 'pixel').flatMap((g) => g.records.map((r) => r.id)),
+    ['2'],
+  );
+  assert.deepEqual(
+    groupHistoryByDay(records, 'all', now, '校验失败').flatMap((g) => g.records.map((r) => r.id)),
+    ['2'],
+  );
+  assert.deepEqual(groupHistoryByDay(records, 'all', now, '不存在'), []);
+});

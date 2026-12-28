@@ -27,6 +27,8 @@ export type IconName =
   | "scan"
   | "plus"
   | "close"
+  | "pause"
+  | "play"
   | "check"
   | "sent"
   | "received"
@@ -40,6 +42,8 @@ export type IconName =
   | "chevron"
   | "alert"
   | "trash"
+  | "upload"
+  | "copy"
   | "download"
   | "file"
   | "link"
@@ -52,11 +56,9 @@ export type IconName =
   | "info"
   | "minimize"
   | "maximize"
-  | "search"
-  | "copy"
   | "eye"
   | "eyeOff"
-  | "upload";
+  | "search";
 
 const PATHS: Record<IconName, ReactNode> = {
   laptop: (
@@ -173,6 +175,8 @@ const PATHS: Record<IconName, ReactNode> = {
     </>
   ),
   plus: <path d="M10 4.5v11M4.5 10h11" />,
+  pause: <path d="M7 5v10M13 5v10" />,
+  play: <path d="M6 4l10 6-10 6z" />,
   close: <path d="M5.2 5.2l9.6 9.6M14.8 5.2l-9.6 9.6" />,
   check: <path d="M4.5 10.4l3.6 3.6 7.4-8" />,
   sent: (
@@ -237,6 +241,19 @@ const PATHS: Record<IconName, ReactNode> = {
       <path d="M5.6 5.4l.7 10a1.5 1.5 0 0 0 1.5 1.4h4.4a1.5 1.5 0 0 0 1.5-1.4l.7-10" />
     </>
   ),
+  copy: (
+    <>
+      <rect x="7" y="7" width="9.5" height="9.5" rx="1.8" />
+      <path d="M13 7V5.3A1.8 1.8 0 0 0 11.2 3.5H5.3A1.8 1.8 0 0 0 3.5 5.3v5.9A1.8 1.8 0 0 0 5.3 13H7" />
+    </>
+  ),
+  upload: (
+    <>
+      <path d="M10 12.6V3.2" />
+      <path d="M6.2 6.8L10 3l3.8 3.8" />
+      <path d="M3.6 14.4v1.5a1.5 1.5 0 0 0 1.5 1.5h9.8a1.5 1.5 0 0 0 1.5-1.5v-1.5" />
+    </>
+  ),
   download: (
     <>
       <path d="M10 2.6v9.6" />
@@ -299,36 +316,23 @@ const PATHS: Record<IconName, ReactNode> = {
   ),
   minimize: <path d="M4.5 10h11" />,
   maximize: <rect x="5" y="5" width="10" height="10" rx="1.6" />,
-  search: (
-    <>
-      <circle cx="9" cy="9" r="5.5" />
-      <path d="M13.2 13.2L17 17" />
-    </>
-  ),
-  copy: (
-    <>
-      <rect x="7" y="7" width="9.5" height="9.5" rx="1.8" />
-      <path d="M13 7V5.3A1.8 1.8 0 0 0 11.2 3.5H5.3A1.8 1.8 0 0 0 3.5 5.3v5.9A1.8 1.8 0 0 0 5.3 13H7" />
-    </>
-  ),
   eye: (
     <>
-      <path d="M2.5 10s2.8-5 7.5-5 7.5 5 7.5 5-2.8 5-7.5 5-7.5-5-7.5-5z" />
+      <path d="M2.4 10s2.8-5 7.6-5 7.6 5 7.6 5-2.8 5-7.6 5-7.6-5-7.6-5z" />
       <circle cx="10" cy="10" r="2.2" />
     </>
   ),
   eyeOff: (
     <>
-      <path d="M3.5 3.5l13 13" />
-      <path d="M8.5 5.2A7.7 7.7 0 0 1 10 5c4.7 0 7.5 5 7.5 5a13.4 13.4 0 0 1-2.5 3.1" />
-      <path d="M11.6 14.8A7.6 7.6 0 0 1 10 15c-4.7 0-7.5-5-7.5-5a13.7 13.7 0 0 1 3.3-3.6" />
+      <path d="M3.2 3.2l13.6 13.6" />
+      <path d="M8.5 5.2A7.5 7.5 0 0 1 10 5c4.8 0 7.6 5 7.6 5a13.2 13.2 0 0 1-2.5 3.1" />
+      <path d="M5.4 6.6A13 13 0 0 0 2.4 10s2.8 5 7.6 5a7.5 7.5 0 0 0 2.9-.6" />
     </>
   ),
-  upload: (
+  search: (
     <>
-      <path d="M10 12.6V3.2" />
-      <path d="M6.2 6.8L10 3l3.8 3.8" />
-      <path d="M3.6 14.4v1.5a1.5 1.5 0 0 0 1.5 1.5h9.8a1.5 1.5 0 0 0 1.5-1.5v-1.5" />
+      <circle cx="8.8" cy="8.8" r="5.3" />
+      <path d="M12.8 12.8l4.1 4.1" />
     </>
   ),
 };

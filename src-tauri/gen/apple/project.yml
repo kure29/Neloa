@@ -57,8 +57,8 @@ targets:
           - UIInterfaceOrientationPortraitUpsideDown
           - UIInterfaceOrientationLandscapeLeft
           - UIInterfaceOrientationLandscapeRight
-        CFBundleShortVersionString: 0.1.13
-        CFBundleVersion: "0.1.13"
+        CFBundleShortVersionString: 0.1.14
+        CFBundleVersion: "0.1.14"
     entitlements:
       path: neloa_iOS/neloa_iOS.entitlements
     scheme:

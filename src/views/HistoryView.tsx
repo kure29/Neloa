@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useState } from "react";
 
 import { TRANSFER_STATUS_LABELS, formatTime } from "../lib/format";
 import { groupHistoryByDay, type HistoryFilter } from "../lib/historyGroups";
@@ -24,25 +24,11 @@ export function HistoryView({ app }: { app: NeloaState }) {
   const [filter, setFilter] = useState<HistoryFilter>("all");
   const [query, setQuery] = useState("");
   const [confirmClear, setConfirmClear] = useState(false);
-
-  const trimmedQuery = query.trim().toLowerCase();
-  const matchingRecords = useMemo(() => {
-    if (!trimmedQuery) return app.history;
-    return app.history.filter((record) => (
-      record.name.toLowerCase().includes(trimmedQuery)
-      || record.peer.toLowerCase().includes(trimmedQuery)
-    ));
-  }, [app.history, trimmedQuery]);
-
-  const groups = useMemo(
-    () => groupHistoryByDay(matchingRecords, filter),
-    [matchingRecords, filter],
-  );
-
+  const groups = groupHistoryByDay(app.history, filter, undefined, query);
   const counts: Record<HistoryFilter, number> = {
-    all: matchingRecords.length,
-    sent: matchingRecords.filter((record) => record.direction === "sent").length,
-    received: matchingRecords.filter((record) => record.direction === "received").length,
+    all: app.history.length,
+    sent: app.history.filter((record) => record.direction === "sent").length,
+    received: app.history.filter((record) => record.direction === "received").length,
   };
 
   // Clearing is irreversible, so the first press only arms it for a moment.
@@ -63,14 +49,12 @@ export function HistoryView({ app }: { app: NeloaState }) {
           <Button
             variant={confirmClear ? "danger" : "ghost"}
             size="sm"
-            className={cx(confirmClear && "btn-danger-armed")}
             onClick={() => {
               if (!confirmClear) {
                 setConfirmClear(true);
                 return;
               }
               setConfirmClear(false);
-              setQuery("");
               app.clearHistory();
             }}
           >
@@ -97,26 +81,23 @@ export function HistoryView({ app }: { app: NeloaState }) {
             ))}
           </div>
 
-          <label className="search-field">
-            <Icon className="search-field-icon" name="search" size={15} />
-            <span className="sr-only">搜索文件名或设备名称</span>
+          <label className="history-search">
+            <Icon name="search" size={15} />
+            <span className="sr-only">搜索传输记录</span>
             <input
               type="search"
               value={query}
-              placeholder="搜索文件名或设备…"
-              autoComplete="off"
-              spellCheck={false}
+              placeholder="搜索文件名、设备或状态"
               onChange={(event) => setQuery(event.target.value)}
             />
             {query && (
-              <button
+              <IconButton
                 type="button"
-                className="icon-btn search-field-clear"
-                aria-label="清除搜索"
+                className="history-search-clear"
+                icon="close"
+                label="清除搜索"
                 onClick={() => setQuery("")}
-              >
-                <Icon name="close" size={14} />
-              </button>
+              />
             )}
           </label>
         </div>
@@ -127,25 +108,20 @@ export function HistoryView({ app }: { app: NeloaState }) {
           icon="clock"
           title="还没有传输记录"
           description="与设备配对后发送文件，记录会出现在这里。"
-          action={(
-            <Button variant="primary" size="sm" onClick={() => app.setView("radar")}>
-              前往设备页
-            </Button>
-          )}
-        />
+        >
+          <Button size="sm" onClick={() => app.setView("radar")}>前往设备页</Button>
+        </EmptyState>
       ) : groups.length === 0 ? (
         <div className="card-empty">
-          <p>
-            {trimmedQuery
-              ? `没有匹配“${query.trim()}”的记录。`
-              : filter === "sent"
-                ? "还没有发送过文件。"
-                : "还没有接收过文件。"}
-          </p>
-          {trimmedQuery && (
-            <Button size="sm" variant="ghost" onClick={() => setQuery("")}>
-              清除搜索
-            </Button>
+          {query.trim() ? (
+            <>
+              <p>没有找到与“{query.trim()}”匹配的记录。</p>
+              <Button variant="ghost" size="sm" onClick={() => setQuery("")}>
+                清除搜索条件
+              </Button>
+            </>
+          ) : (
+            <p>{filter === "sent" ? "还没有发送过文件。" : "还没有接收过文件。"}</p>
           )}
         </div>
       ) : groups.map((group) => (
@@ -156,6 +132,7 @@ export function HistoryView({ app }: { app: NeloaState }) {
           </h2>
           <ul className="record-list">
             {group.records.map((record) => {
+              const detailLine = `${formatTime(record.atMs)} · ${record.direction === "sent" ? "发给" : "来自"} ${record.peer} · ${record.detail}`;
               const retryable = record.kind === "file"
                 && record.status
                 && record.status !== "completed"
@@ -166,17 +143,15 @@ export function HistoryView({ app }: { app: NeloaState }) {
                 && record.status === "completed"
                 && record.direction === "received"
                 && Boolean(record.path);
-              const tone = statusTone(record);
-              const meta = `${formatTime(record.atMs)} · ${record.direction === "sent" ? "发给" : "来自"} ${record.peer} · ${record.detail}`;
 
               return (
                 <li className="record" key={record.id}>
-                  <span className={cx("record-direction", record.direction, tone !== "ok" && `tone-${tone}`)}>
+                  <span className={cx("record-direction", record.direction, record.status)}>
                     <Icon name={record.direction === "sent" ? "sent" : "received"} />
                   </span>
                   <div className="record-body">
                     <strong className="truncate" title={record.name}>{record.name}</strong>
-                    <span className="truncate" title={meta}>{meta}</span>
+                    <span className="truncate" title={detailLine}>{detailLine}</span>
                   </div>
                   <div className="record-actions">
                     {retryable && (
@@ -194,7 +169,7 @@ export function HistoryView({ app }: { app: NeloaState }) {
                         显示
                       </Button>
                     )}
-                    <Badge tone={tone}>
+                    <Badge tone={statusTone(record)}>
                       {record.kind === "file" && record.status
                         ? TRANSFER_STATUS_LABELS[record.status]
                         : "已加密"}

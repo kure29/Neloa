@@ -12,7 +12,7 @@ hero:
       text: First time here
       link: /en/guide/
     - theme: alt
-      text: Download 0.1.13
+      text: Download 0.1.14
       link: https://github.com/kure29/Neloa/releases/latest
 
 features:
@@ -32,15 +32,15 @@ features:
 
 ## Current status
 
-The current stable version is **0.1.13**, with a universal macOS DMG, Windows x64 installer, an Android ARM64 APK, and an unsigned iOS IPA. The desktop packages are not commercially code-signed, and the IPA must be re-signed with your own Apple certificate. [Download and install](/en/guide/install) covers each of these.
+The current stable version is **0.1.14**, with a universal macOS DMG, Windows x64 installer, an Android ARM64 APK, and an unsigned iOS IPA. The desktop packages are not commercially code-signed, and the IPA must be re-signed with your own Apple certificate. [Download and install](/en/guide/install) covers each of these.
 
 ## Connection routing
 
-- You must explicitly select a route for each peer. The 0.1.13 stable build provides **Local network** and **Relay**.
+- You must explicitly select a route for each peer. The 0.1.14 stable build provides **Local network** and **Relay**.
 - Neloa does not recommend, automatically select, or silently change the route.
 - Initial pairing can use either path; both devices must still compare and confirm the six-digit code.
-- The current source tree also lets Android clients select **Wi-Fi Direct** for a nearby Android peer without sharing a LAN. This is not included in the 0.1.13 downloads.
-- The current source tree also lets macOS and iOS discover nearby Apple devices over BLE and select **Bluetooth** transport. This is also not included in the 0.1.13 downloads.
+- Neloa also lets Android clients select **Wi-Fi Direct** for a nearby Android peer without sharing a LAN.
+- Neloa also lets macOS and iOS discover nearby Apple devices over BLE and select **Bluetooth** transport.
 
 ## How this documentation is organised
 
