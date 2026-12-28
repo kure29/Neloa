@@ -309,8 +309,18 @@ struct TransferInfo {
 }
 
 struct ReadAheadFile {
-    chunks: mpsc::Receiver<Result<Vec<u8>, String>>,
+    chunks: mpsc::Receiver<Vec<u8>>,
     recycled: mpsc::Sender<Vec<u8>>,
+    digest: tokio::task::JoinHandle<Result<String, TransferFailure>>,
+}
+
+impl ReadAheadFile {
+    async fn finish(self) -> Result<String, TransferFailure> {
+        drop(self.chunks);
+        self.digest
+            .await
+            .map_err(|error| TransferFailure::failed(format!("文件读取任务意外结束：{error}")))?
+    }
 }
 
 struct WriteBehindFile {
@@ -1665,7 +1675,7 @@ async fn outgoing_file_transfer(
     {
         return Err(TransferFailure::failed("对端未声明断点续传能力"));
     }
-    let (base, mut send_hash) = resume::verify(
+    let (base, send_hash) = resume::verify(
         &mut session,
         &mut source,
         requested,
@@ -1674,7 +1684,7 @@ async fn outgoing_file_transfer(
         |n, start| emit_transfer_progress(&context.app, info, "resuming", n, start),
     )
     .await?;
-    let mut file = start_file_read_ahead(source, info.size - base, cancel.clone());
+    let mut file = start_file_read_ahead(source, info.size - base, cancel.clone(), send_hash);
     let mut chunk_buffers = ChunkWriteBuffers::new();
     let mut transferred = base;
     let mut pause = session
@@ -1691,7 +1701,6 @@ async fn outgoing_file_transfer(
         let Some(chunk) = file.chunks.recv().await else {
             break;
         };
-        let chunk = chunk.map_err(TransferFailure::failed)?;
         if let Some(control) = pause.as_mut().filter(|p| p.is_paused()) {
             let since = Instant::now();
             emit_progress_since(&context.app, info, "paused", transferred, started, base);
@@ -1710,7 +1719,6 @@ async fn outgoing_file_transfer(
         if transferred.saturating_add(read as u64) > info.size {
             return Err(TransferFailure::failed("文件在发送期间发生变化，请重试"));
         }
-        send_hash.update(&chunk);
         write_encrypted_chunk(
             &mut session.send,
             &mut session.transport,
@@ -1740,11 +1748,11 @@ async fn outgoing_file_transfer(
         }
     }
 
+    let sent_sha256 = file.finish().await?;
     if transferred != info.size {
         return Err(TransferFailure::failed("文件在发送期间发生变化，请重试"));
     }
     drop(pause);
-    let sent_sha256 = hex::encode(send_hash.finalize());
     if let Some(expected_sha256) = offered_sha256.as_deref() {
         if sent_sha256 != expected_sha256 {
             return Err(TransferFailure::failed(
@@ -2041,53 +2049,49 @@ fn start_file_read_ahead(
     source: File,
     expected_size: u64,
     cancel: TransferCancellation,
+    mut hasher: Sha256,
 ) -> ReadAheadFile {
     let (chunk_sender, chunks) = mpsc::channel(FILE_PIPELINE_DEPTH);
     let (recycled, mut recycled_buffers) = mpsc::channel(FILE_PIPELINE_DEPTH);
 
-    tokio::spawn(async move {
+    let digest = tokio::spawn(async move {
         let mut source = BufReader::with_capacity(FILE_IO_BUFFER_SIZE, source);
         let mut processed = 0_u64;
         loop {
-            if is_cancelled(&cancel) {
-                return;
-            }
+            ensure_not_cancelled(&cancel)?;
             let mut buffer = recycled_buffers
                 .try_recv()
                 .unwrap_or_else(|_| vec![0_u8; FILE_CHUNK_SIZE]);
             buffer.resize(FILE_CHUNK_SIZE, 0);
-            let read = match source.read(&mut buffer).await {
-                Ok(read) => read,
-                Err(error) => {
-                    let _ = chunk_sender
-                        .send(Err(format!("读取待发送文件失败：{error}")))
-                        .await;
-                    return;
-                }
-            };
+            let read = source
+                .read(&mut buffer)
+                .await
+                .map_err(|error| TransferFailure::failed(format!("读取待发送文件失败：{error}")))?;
             if read == 0 {
                 if processed != expected_size {
-                    let _ = chunk_sender
-                        .send(Err("文件大小已变化，请重新选择".into()))
-                        .await;
+                    return Err(TransferFailure::failed("文件大小已变化，请重新选择"));
                 }
-                return;
+                return Ok(hex::encode(hasher.finalize()));
             }
             processed = processed.saturating_add(read as u64);
             if processed > expected_size {
-                let _ = chunk_sender
-                    .send(Err("文件大小已变化，请重新选择".into()))
-                    .await;
-                return;
+                return Err(TransferFailure::failed("文件大小已变化，请重新选择"));
             }
             buffer.truncate(read);
-            if chunk_sender.send(Ok(buffer)).await.is_err() {
-                return;
-            }
+            // Extend the verified resume prefix while the sender encrypts earlier chunks.
+            hasher.update(&buffer);
+            chunk_sender
+                .send(buffer)
+                .await
+                .map_err(|_| TransferFailure::cancelled("文件发送已取消"))?;
         }
     });
 
-    ReadAheadFile { chunks, recycled }
+    ReadAheadFile {
+        chunks,
+        recycled,
+        digest,
+    }
 }
 
 struct WriteSeed(File, u64, Sha256);
@@ -3723,16 +3727,17 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(digest, hex::encode(Sha256::digest(&expected)));
-        let mut pipeline = start_file_read_ahead(file, size, cancel);
+        let mut pipeline = start_file_read_ahead(file, size, cancel, Sha256::new());
         let mut actual = Vec::new();
         while let Some(chunk) = pipeline.chunks.recv().await {
-            actual.extend_from_slice(&chunk.unwrap());
+            actual.extend_from_slice(&chunk);
         }
+        assert_eq!(pipeline.finish().await.unwrap(), digest);
         assert_eq!(actual, expected);
     }
 
     #[tokio::test]
-    async fn read_ahead_pipeline_preserves_file_bytes() {
+    async fn read_ahead_hashes_the_suffix_after_a_verified_prefix() {
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("source.bin");
         let expected = (0..(FILE_CHUNK_SIZE * 3 + 17))
@@ -3740,17 +3745,59 @@ mod tests {
             .collect::<Vec<_>>();
         tokio::fs::write(&path, &expected).await.unwrap();
         let (_cancel_sender, cancel) = watch::channel(false);
-        let file = open_transfer_source(TransferSource::Path(path))
+        let mut file = open_transfer_source(TransferSource::Path(path))
             .await
             .unwrap();
-        let mut pipeline = start_file_read_ahead(file, expected.len() as u64, cancel);
-        let mut actual = Vec::new();
+        let mut prefix = [0; 37];
+        file.read_exact(&mut prefix).await.unwrap();
+        let hash = Sha256::new_with_prefix(prefix);
+        let mut pipeline =
+            start_file_read_ahead(file, (expected.len() - prefix.len()) as u64, cancel, hash);
+        let mut actual = prefix.to_vec();
         while let Some(chunk) = pipeline.chunks.recv().await {
-            let chunk = chunk.unwrap();
             actual.extend_from_slice(&chunk);
             let _ = pipeline.recycled.try_send(chunk);
         }
         assert_eq!(actual, expected);
+        assert_eq!(
+            pipeline.finish().await.unwrap(),
+            hex::encode(Sha256::digest(&expected))
+        );
+    }
+
+    #[tokio::test]
+    async fn read_ahead_handles_empty_suffix_and_cancellation() {
+        for cancelled in [false, true] {
+            let (_tx, cancel) = watch::channel(cancelled);
+            let file = File::from_std(tempfile::tempfile().unwrap());
+            let hash = Sha256::new_with_prefix(b"complete");
+            let mut pipeline = start_file_read_ahead(file, 0, cancel, hash);
+            assert!(pipeline.chunks.recv().await.is_none());
+            let result = pipeline.finish().await;
+            if cancelled {
+                assert_eq!(result.unwrap_err().status, "cancelled");
+            } else {
+                assert_eq!(result.unwrap(), hex::encode(Sha256::digest(b"complete")));
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn read_ahead_requires_eof_at_expected_size_before_returning_digest() {
+        for expected in [2, 3, 4] {
+            let (_tx, cancel) = watch::channel(false);
+            let mut file = File::from_std(tempfile::tempfile().unwrap());
+            file.write_all(b"abc").await.unwrap();
+            file.rewind().await.unwrap();
+            let mut pipeline = start_file_read_ahead(file, expected, cancel, Sha256::new());
+            while pipeline.chunks.recv().await.is_some() {}
+            let result = pipeline.finish().await;
+            if expected == 3 {
+                assert_eq!(result.unwrap(), hex::encode(Sha256::digest(b"abc")));
+            } else {
+                assert_eq!(result.unwrap_err().status, "failed");
+            }
+        }
     }
 
     fn frame(data: &[u8]) -> Vec<u8> {
