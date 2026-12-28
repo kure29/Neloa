@@ -1,5 +1,8 @@
 use std::path::{Path, PathBuf};
 
+#[cfg(flutter)]
+use crate::host::AppHandle;
+#[cfg(not(flutter))]
 use tauri::{AppHandle, Manager};
 
 #[derive(serde::Serialize)]
@@ -55,7 +58,7 @@ impl Destination {
     }
 }
 
-fn settings(app: &AppHandle) -> Result<PathBuf, String> {
+pub(crate) fn settings(app: &AppHandle) -> Result<PathBuf, String> {
     app.path()
         .app_data_dir()
         .map(|p| p.join("receive-directory.json"))
@@ -91,6 +94,7 @@ pub(crate) fn current(app: &AppHandle) -> Result<Destination, String> {
     })
 }
 
+#[cfg(not(flutter))]
 #[tauri::command]
 pub(crate) async fn receive_directory(
     app: AppHandle,

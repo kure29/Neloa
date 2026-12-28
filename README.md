@@ -13,7 +13,7 @@
     <strong>简体中文</strong> ·
     <a href="README_EN.md">English</a> ·
     <a href="https://github.com/kure29/Neloa/releases/latest">下载最新版</a> ·
-    <a href="https://kure29.github.io/Neloa/">在线文档</a>
+    <a href="https://kure29.github.io/Neloa/">在线文档</a> · <a href="client/README.md">Flutter 迁移版</a>
   </p>
 </div>
 

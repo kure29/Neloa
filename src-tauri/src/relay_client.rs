@@ -4,6 +4,8 @@ use std::{
     time::Duration,
 };
 
+#[cfg(flutter)]
+use crate::host::AppHandle;
 use futures_util::{
     stream::{SplitSink, SplitStream},
     SinkExt, StreamExt,
@@ -13,6 +15,7 @@ use neloa_relay_protocol::{
     MAX_RELAY_PAYLOAD, RELAY_PROTOCOL_VERSION, TUNNEL_HEADER_LEN,
 };
 use parking_lot::RwLock;
+#[cfg(not(flutter))]
 use tauri::{AppHandle, Emitter};
 use tokio::{
     io::{duplex, split, DuplexStream, ReadHalf, WriteHalf},

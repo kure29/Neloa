@@ -1,6 +1,9 @@
 use std::{collections::HashMap, sync::Arc};
 
+#[cfg(flutter)]
+use crate::host::AppHandle;
 use parking_lot::RwLock;
+#[cfg(not(flutter))]
 use tauri::AppHandle;
 
 use crate::model::{LocalDevice, PeerDevice};
@@ -70,12 +73,15 @@ mod android {
         time::Duration,
     };
 
+    #[cfg(flutter)]
+    use crate::host::AppHandle;
     use jni::{
         objects::{GlobalRef, JObject, JString, JValue},
         JNIEnv, JavaVM,
     };
     use parking_lot::{Mutex, RwLock};
     use serde::{Deserialize, Serialize};
+    #[cfg(not(flutter))]
     use tauri::{AppHandle, Emitter};
     use tokio::{
         sync::Notify,

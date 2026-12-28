@@ -11,9 +11,13 @@ use std::{
     time::Duration,
 };
 
+#[cfg(flutter)]
+use crate::host::AppHandle;
 use parking_lot::RwLock;
 use serde::{Deserialize, Serialize};
+#[cfg(not(flutter))]
 use tauri::{AppHandle, Emitter};
+#[cfg(not(flutter))]
 use tauri_plugin_clipboard_manager::ClipboardExt;
 use tokio::sync::oneshot;
 use uuid::Uuid;
