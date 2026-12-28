@@ -243,19 +243,23 @@ mod benchmark {
             return;
         }
 
+        let before = client.stats().path;
         let mut rates = [0; 7];
         for rate in &mut rates {
             *rate = run().await.expect("loopback probe timed out");
         }
+        let after = client.stats().path;
         rates.sort_unstable();
         let mib = |rate: u64| rate as f64 / (1024.0 * 1024.0);
         println!(
-            "QUIC + Noise loopback, {} bytes x {}: min {:.2}, median {:.2}, max {:.2} MiB/s",
+            "QUIC + Noise loopback, {} bytes x {}: min {:.2}, median {:.2}, max {:.2} MiB/s, QUIC lost/sent {}/{}",
             SIZE,
             rates.len(),
             mib(rates[0]),
             mib(rates[rates.len() / 2]),
-            mib(rates[rates.len() - 1])
+            mib(rates[rates.len() - 1]),
+            after.lost_packets - before.lost_packets,
+            after.sent_packets - before.sent_packets
         );
     }
 }
