@@ -125,7 +125,7 @@ class Settings extends StatelessWidget {
                 style: Theme.of(context).textTheme.titleMedium,
               ),
               Text(check['detail']),
-              Text(check['guidance']),
+              if (check['guidance'] != null) Text(check['guidance']),
               const Divider(),
             ],
             Text(data['firewallGuidance']),

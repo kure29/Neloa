@@ -47,6 +47,32 @@ String bytes(num n) {
   return '0 B';
 }
 
+// Load only the library bundled with this executable, regardless of the
+// directory from which the user launches the app.
+ExternalLibrary? _bundledLibrary() {
+  final base = File(Platform.resolvedExecutable).parent;
+  if (Platform.isLinux) {
+    return ExternalLibrary.open('${base.path}/lib/libneloa_lib.so');
+  }
+  if (Platform.isWindows) {
+    return ExternalLibrary.open('${base.path}\\neloa_lib.dll');
+  }
+  if (Platform.isIOS || Platform.isMacOS) {
+    return ExternalLibrary.process(iKnowHowToUseIt: true);
+  }
+  return null; // Android loads the ABI-specific library from the APK.
+}
+
+// Windows path_provider uses the runner's CompanyName and ProductName.
+// Keep the same RoamingAppData subdirectory as the installed Tauri app.
+String coreDirectory(String support) {
+  const suffix = r'\com.kure29\neloa';
+  if (support.toLowerCase().endsWith(suffix)) {
+    return '${support.substring(0, support.length - suffix.length)}\\com.kure29.neloa';
+  }
+  return support;
+}
+
 Future<dynamic> _native(String op, Data args) async =>
     jsonDecode(await rust.command(request: jsonEncode({...args, 'op': op})));
 
@@ -77,6 +103,8 @@ class Session extends ChangeNotifier {
   Future<dynamic> call(String op, [Data args = const {}]) => _request(op, args);
   final messages = StreamController<String>.broadcast();
   final progress = ValueNotifier<Map<String, Data>>({});
+  final activeCount = ValueNotifier(0);
+  final peerStages = ValueNotifier<Map<String, String>>({});
   final decisions = ValueNotifier<List<Data>>([]);
   final history = ValueNotifier<List<Data>>([]);
   final theme = ValueNotifier(ThemeMode.system);
@@ -108,11 +136,7 @@ class Session extends ChangeNotifier {
 
   Future<void> start() async {
     try {
-      await RustLib.init(
-        externalLibrary: Platform.isIOS || Platform.isMacOS
-            ? ExternalLibrary.process(iKnowHowToUseIt: true)
-            : null,
-      );
+      await RustLib.init(externalLibrary: _bundledLibrary());
       final dir = await getApplicationSupportDirectory();
       final docs = desktop ? await getDownloadsDirectory() : null;
       final saved = await prefs.getString('history');
@@ -151,7 +175,7 @@ class Session extends ChangeNotifier {
       await connected.future.timeout(const Duration(seconds: 10));
       apply(
         await call('init', {
-          'data': dir.path,
+          'data': Platform.isWindows ? coreDirectory(dir.path) : dir.path,
           'downloads': (docs ?? await getApplicationDocumentsDirectory()).path,
         }),
       );
@@ -201,6 +225,7 @@ class Session extends ChangeNotifier {
         _pending[id] = data;
         if (progress.value[id]?['stage'] != data['stage']) {
           _publish();
+          _updateActivity();
         } else {
           _frame ??= WidgetsBinding.instance.scheduleFrameCallback((_) {
             _frame = null;
@@ -212,6 +237,7 @@ class Session extends ChangeNotifier {
         final id = data['transferId'] as String;
         _pending.remove(id);
         progress.value = {...progress.value}..remove(id);
+        _updateActivity();
         dismiss(id);
         saveHistory(
           [
@@ -256,6 +282,20 @@ class Session extends ChangeNotifier {
         return;
     }
     notifyListeners();
+  }
+
+  // Byte counters update the transfers page only. The device list and
+  // navigation badge need updates only when tasks start, change stage or end.
+  void _updateActivity() {
+    activeCount.value = progress.value.length;
+    final activity = <String, String>{};
+    for (final t in progress.value.values) {
+      final id = t['peerId'] as String;
+      if (activity[id] == null || activity[id] == 'queued') {
+        activity[id] = t['stage'];
+      }
+    }
+    peerStages.value = activity;
   }
 
   void _publish() {
@@ -419,9 +459,22 @@ class Session extends ChangeNotifier {
     if (_frame != null) {
       WidgetsBinding.instance.cancelFrameCallbackWithId(_frame!);
     }
-    _events?.cancel();
+    final subscription = _events;
+    if (subscription != null) {
+      unawaited(
+        run(() async {
+          try {
+            await call('detach');
+          } finally {
+            await subscription.cancel();
+          }
+        }),
+      );
+    }
     messages.close();
     progress.dispose();
+    activeCount.dispose();
+    peerStages.dispose();
     history.dispose();
     theme.dispose();
     decisions.dispose();

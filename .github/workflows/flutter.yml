@@ -54,7 +54,7 @@ jobs:
           cargo fmt --manifest-path rust/Cargo.toml -- --check
           cargo test --manifest-path rust/Cargo.toml --locked --lib
           cargo build --manifest-path rust/Cargo.toml --locked
-          dart run tool/check_bridge.dart rust/target/debug/libneloa_lib.so
+          DBUS_SESSION_BUS_ADDRESS=unix:path=/nonexistent dart run tool/check_bridge.dart rust/target/debug/libneloa_lib.so --offline-startup
           flutter build linux --debug
       - if: matrix.target == 'android'
         uses: actions/setup-java@v5

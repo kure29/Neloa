@@ -39,6 +39,7 @@ class _NeloaState extends State<Neloa> {
   @override
   void dispose() {
     notices.cancel();
+    widget.session.dispose();
     super.dispose();
   }
 
@@ -139,13 +140,10 @@ class _HomeState extends State<Home> {
     final child = Icon(icons[i]);
     if (i != 1) return child;
     return ValueListenableBuilder(
-      valueListenable: widget.s.progress,
+      valueListenable: widget.s.activeCount,
       child: child,
-      builder: (_, tasks, child) => Badge.count(
-        count: tasks.length,
-        isLabelVisible: tasks.isNotEmpty,
-        child: child,
-      ),
+      builder: (_, count, child) =>
+          Badge.count(count: count, isLabelVisible: count > 0, child: child),
     );
   }
 

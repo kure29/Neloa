@@ -1612,6 +1612,7 @@ version = "0.1.14"
 dependencies = [
  "android-native-keyring-store",
  "apple-native-keyring-store",
+ "dispatch2",
  "flutter_rust_bridge",
  "fs2",
  "futures-util",

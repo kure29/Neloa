@@ -36,13 +36,13 @@ class _DevicesState extends State<Devices> {
       ),
       title: Text(s.name(d), maxLines: 1, overflow: TextOverflow.ellipsis),
       subtitle: ValueListenableBuilder(
-        valueListenable: s.progress,
+        valueListenable: s.peerStages,
         builder: (_, tasks, _) {
-          final task = tasks.values.where((t) => t['peerId'] == id).firstOrNull;
+          final stage = tasks[id];
           return Text(
-            task == null
+            stage == null
                 ? '${d['platform']}  ·  ${trusted ? '已配对' : '新设备'}'
-                : '${stages[task['stage']]}  ${bytes(task['transferred'])}',
+                : stages[stage] ?? stage,
           );
         },
       ),

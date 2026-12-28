@@ -61,6 +61,12 @@ pub(crate) struct AppHandle {
 }
 
 impl AppHandle {
+    #[cfg(target_vendor = "apple")]
+    pub fn run_on_main_thread(&self, work: impl FnOnce() + Send + 'static) -> Result<(), String> {
+        dispatch2::DispatchQueue::main().exec_async(work);
+        Ok(())
+    }
+
     pub fn emit(&self, event: &str, payload: impl Serialize) -> Result<(), String> {
         let text = serde_json::to_string(&json!({"event":event,"data":payload}))
             .map_err(|e| e.to_string())?;
@@ -147,6 +153,11 @@ fn field<T: DeserializeOwned>(args: &Value, key: &str) -> Result<T, String> {
 pub(crate) async fn dispatch(request: String) -> Result<String, String> {
     let args: Value = serde_json::from_str(&request).map_err(|e| e.to_string())?;
     let op = args["op"].as_str().ok_or("缺少操作")?;
+    if op == "detach" {
+        // Closing the sink wakes a Dart listener waiting on the next event.
+        EVENTS.write().take();
+        return Ok("null".into());
+    }
     if op == "clipboardReply" {
         if let Some(tx) = CLIPBOARD.lock().remove(&field::<String>(&args, "id")?) {
             let _ = tx.send(field(&args, "text"));

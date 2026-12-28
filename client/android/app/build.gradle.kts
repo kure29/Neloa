@@ -31,7 +31,11 @@ android {
     }
 
     buildTypes {
-        release { isMinifyEnabled = false }
+        release {
+            // Keep the JNI class and method names used by the Rust library.
+            isMinifyEnabled = false
+            isShrinkResources = false
+        }
     }
 }
 

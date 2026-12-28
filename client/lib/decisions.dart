@@ -40,10 +40,15 @@ class _DecisionState extends State<Decision> {
       final file = await openFile();
       if (file == null) return;
       if (await file.length() > 16 * 1024 * 1024) throw '图片过大';
-      final codec = await ui.instantiateImageCodec(
-        await file.readAsBytes(),
-        targetWidth: 1024,
-        allowUpscaling: false,
+      final codec = await ui.instantiateImageCodecWithSize(
+        await ui.ImmutableBuffer.fromUint8List(await file.readAsBytes()),
+        getTargetSize: (w, h) {
+          if (w * h > 32000000) throw '图片分辨率过高';
+          if (w <= 1024 && h <= 1024) return ui.TargetImageSize();
+          return w > h
+              ? ui.TargetImageSize(width: 1024)
+              : ui.TargetImageSize(height: 1024);
+        },
       );
       try {
         final image = (await codec.getNextFrame()).image;

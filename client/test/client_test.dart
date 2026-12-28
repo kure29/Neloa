@@ -37,6 +37,14 @@ Session session(List<String> calls) {
   final s = Session(
     request: (op, args) async {
       calls.add(op);
+      if (op == 'diagnostics') {
+        return {
+          'checks': [
+            {'label': '本地网络', 'detail': '网络正常', 'guidance': null},
+          ],
+          'firewallGuidance': '请允许局域网访问',
+        };
+      }
       return true;
     },
   );
@@ -61,6 +69,13 @@ void main() {
     SharedPreferencesAsyncPlatform.instance =
         InMemorySharedPreferencesAsync.empty();
   });
+  test('Windows reuses the Tauri device and trust directory', () {
+    expect(
+      coreDirectory(r'C:\Users\user\AppData\Roaming\com.kure29\neloa'),
+      r'C:\Users\user\AppData\Roaming\com.kure29.neloa',
+    );
+    expect(coreDirectory(r'D:\Custom'), r'D:\Custom');
+  });
   test('QR binds the session, code and opposite role', () {
     expect(pairingQr(pair, opposite: true), 'neloa-pair-v1:outgoing:a:012345');
     expect(pairingQr(pair), isNot(pairingQr(pair, opposite: true)));
@@ -69,7 +84,9 @@ void main() {
     'progress is isolated and a terminal result wins over a pending frame',
     (tester) async {
       final s = session([]);
-      var renders = 0;
+      var renders = 0, stages = 0, counts = 0;
+      s.peerStages.addListener(() => stages++);
+      s.activeCount.addListener(() => counts++);
       s.addListener(() => renders++);
       s.event('file-transfer-progress', task);
       for (int i = 2; i < 80; i++) {
@@ -78,6 +95,8 @@ void main() {
       expect(s.progress.value['t']!['transferred'], 1);
       await tester.pump();
       expect(s.progress.value['t']!['transferred'], 79);
+      expect(stages, 1);
+      expect(counts, 1);
       s.event('file-transfer-progress', {...task, 'stage': 'paused'});
       expect(s.progress.value['t']!['stage'], 'paused');
       s.event('file-transfer-progress', {...task, 'stage': 'paused'});
@@ -91,6 +110,8 @@ void main() {
       expect(s.progress.value, isEmpty);
       expect(s.history.value.single['status'], 'completed');
       expect(renders, 0);
+      expect(stages, 3);
+      expect(counts, 2);
       s.dispose();
     },
   );
@@ -219,6 +240,11 @@ void main() {
       await tester.tap(find.byIcon(Icons.tune_rounded).first);
       await tester.pumpAndSettle();
       expect(find.text('剪贴板同步'), findsOneWidget);
+      await tester.ensureVisible(find.text('连接诊断'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('连接诊断'));
+      await tester.pumpAndSettle();
+      expect(find.text('网络正常'), findsOneWidget);
       expect(tester.takeException(), isNull);
     });
   }
