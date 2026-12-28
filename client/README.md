@@ -30,3 +30,11 @@ Windows 和 Linux 使用 CMake 打包动态库，Android 使用 Gradle 调用 ca
 - 传输历史在本机保存最近 200 条。旧 WebView 中的历史和主题不会自动导入。应用数据路径和凭据的可用性依赖系统、应用标识和签名，升级前备份原应用数据，在新端核对本机身份指纹与信任列表。
 - 仅在前台并启用同步时访问剪贴板。移动端选择器可能先复制文件到缓存，发送大文件时请预留空间。移动端接收到的文件保存在应用文档目录的 Neloa 子目录。可在传输记录中选择“分享或保存文件”导出。
 - 当前保留旧版安装包发布流程。发布替换前需用实际设备验证跨版本配对、断点续传、移动平台权限、后台切换以及系统签名。请勿使用调试签名覆盖已安装的正式应用。
+
+## 生成安装包
+
+在 GitHub Actions 选择 **Flutter installers**，从 `main` 运行。各平台使用同一版源码，产物保存在该次运行的 Artifacts 中，SHA-256 在运行摘要中。此流程不会发布或替换 GitHub Release。
+
+- Windows x64 提供未签名的安装程序。macOS 通用 DMG 包含临时签名的应用，未经公证。Linux x64 提供 Debian 安装包。
+- Android ARM64 使用仓库已有的 `ANDROID_KEYSTORE_BASE64` 和 `ANDROID_KEYSTORE_PASSWORD` 签名。构建号需高于已发布 APK 的 versionCode。
+- iOS 提供未签名的真机 IPA。安装前需要使用自己的 Apple 证书和描述文件重新签名。

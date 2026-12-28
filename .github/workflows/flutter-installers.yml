@@ -1,0 +1,119 @@
+name: Flutter installers
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  package:
+    if: github.ref == 'refs/heads/main'
+    name: Package ${{ matrix.target }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 75
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { target: ios, os: macos-26-intel }
+          - { target: macos, os: macos-26-intel }
+          - { target: windows, os: windows-latest }
+          - { target: android, os: ubuntu-latest }
+          - { target: linux, os: ubuntu-latest }
+    defaults:
+      run:
+        working-directory: client
+        shell: bash
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.50.4'
+          channel: stable
+      - if: matrix.target == 'android'
+        uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: 21
+      - if: matrix.target == 'linux'
+        run: sudo apt-get update && sudo apt-get install -y clang cmake ninja-build libgtk-3-dev
+      - name: Resolve locked dependencies and identify build
+        run: |
+          flutter pub get --enforce-lockfile
+          version=$(awk '/^version: / {print $2}' pubspec.yaml)
+          [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+\+[0-9]+$ ]]
+          echo "VERSION=${version%+*}" >> "$GITHUB_ENV"
+          echo "BUILD_NUMBER=${version#*+}" >> "$GITHUB_ENV"
+          echo "PACKAGE=Neloa_${version%+*}_flutter_${version#*+}" >> "$GITHUB_ENV"
+          mkdir -p build/installers
+      - name: Build unsigned iOS device IPA
+        if: matrix.target == 'ios'
+        run: |
+          bash tool/apple.sh ios
+          flutter build ios --release --no-codesign --no-pub
+          bash tool/package-apple.sh ios
+      - name: Build universal macOS DMG
+        if: matrix.target == 'macos'
+        run: |
+          bash tool/apple.sh macos
+          flutter build macos --release --no-pub
+          bash tool/package-apple.sh macos
+      - name: Build Windows x64 setup
+        if: matrix.target == 'windows'
+        shell: pwsh
+        run: |
+          flutter build windows --release --no-pub
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          if (!(Test-Path 'build/windows/x64/runner/Release/neloa_lib.dll')) { throw 'Missing Rust DLL' }
+          & "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" tool/windows.iss
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+      - name: Build Android ARM64 APK
+        if: matrix.target == 'android'
+        run: |
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" 'platforms;android-36' 'build-tools;36.0.0' 'ndk;28.2.13676358'
+          rustup target add aarch64-linux-android
+          cargo install cargo-ndk --locked --version 4.1.2
+          flutter build apk --release --target-platform android-arm64 --no-pub
+      - name: Sign and verify APK with project key
+        if: matrix.target == 'android'
+        env:
+          KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+        run: |
+          set -eu
+          : "${KEYSTORE_BASE64:?Missing ANDROID_KEYSTORE_BASE64}" "${KEYSTORE_PASSWORD:?Missing ANDROID_KEYSTORE_PASSWORD}"
+          key=$(mktemp "$RUNNER_TEMP/neloa.XXXXXXXX")
+          trap 'rm -f "$key"' EXIT
+          printf '%s' "$KEYSTORE_BASE64" | base64 --decode > "$key"
+          unset KEYSTORE_BASE64
+          tools="$ANDROID_HOME/build-tools/36.0.0"
+          apk="build/installers/${PACKAGE}_arm64.apk"
+          "$tools/zipalign" -P 16 -f 4 build/app/outputs/flutter-apk/app-release.apk build/aligned.apk
+          "$tools/apksigner" sign --ks "$key" --ks-type PKCS12 --ks-key-alias neloa \
+            --ks-pass env:KEYSTORE_PASSWORD --key-pass env:KEYSTORE_PASSWORD \
+            --v4-signing-enabled false --out "$apk" build/aligned.apk
+          "$tools/apksigner" verify --verbose --print-certs "$apk"
+          unzip -tq "$apk" lib/arm64-v8a/libneloa_lib.so
+      - name: Build Linux x64 Debian installer
+        if: matrix.target == 'linux'
+        run: |
+          flutter build linux --release --no-pub
+          bash tool/package-linux.sh
+      - name: Verify the package and record SHA-256
+        run: |
+          files=(build/installers/*)
+          [[ ${#files[@]} == 1 && -s "${files[0]}" ]]
+          if command -v sha256sum >/dev/null; then
+            sha256sum "${files[0]}" >> "$GITHUB_STEP_SUMMARY"
+          else
+            shasum -a 256 "${files[0]}" >> "$GITHUB_STEP_SUMMARY"
+          fi
+      - uses: actions/upload-artifact@v7
+        with:
+          path: client/build/installers/*
+          archive: false
+          if-no-files-found: error
