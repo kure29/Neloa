@@ -9,8 +9,14 @@ mkdir -p "$out"
 # Dart resolves these exports at runtime. A linked app can still be missing them.
 check_bridge() {
   xcrun nm -arch "$1" -gjU "$2" > "$stage/exports"
-  grep -Fx _frb_pde_ffi_dispatcher_primary "$stage/exports"
-  grep -Fx _frb_init_frb_dart_api_dl "$stage/exports"
+  local symbol
+  for symbol in _frb_pde_ffi_dispatcher_primary _frb_init_frb_dart_api_dl _store_dart_post_cobject; do
+    if ! grep -Fxq "$symbol" "$stage/exports"; then
+      echo "Missing $symbol in $2 ($1)" >&2
+      exit 1
+    fi
+  done
+  echo "Verified Flutter Rust exports in $2 ($1)"
 }
 
 case "$1" in

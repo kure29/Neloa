@@ -73,7 +73,8 @@ jobs:
       - if: matrix.target == 'macos'
         run: |
           bash tool/apple.sh macos
-          flutter build macos --debug
+          flutter build macos --release
+          PACKAGE=Neloa_PR bash tool/package-apple.sh macos
       - if: matrix.target == 'ios'
         run: |
           bash tool/apple.sh ios

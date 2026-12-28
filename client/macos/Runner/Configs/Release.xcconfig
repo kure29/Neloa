@@ -1,6 +1,2 @@
 #include "../../Flutter/Flutter-Release.xcconfig"
 #include "Warnings.xcconfig"
-
-OTHER_LDFLAGS = $(inherited) -force_load "$(SRCROOT)/../rust/target/macos/libneloa_lib.a" -framework CoreBluetooth -framework Security -framework SystemConfiguration -framework Foundation
-DEAD_CODE_STRIPPING = NO
-STRIP_STYLE = non-global
