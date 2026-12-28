@@ -2,7 +2,10 @@ use std::{collections::HashMap, sync::Arc};
 #[cfg(any(target_os = "macos", target_os = "ios"))]
 use std::{io, time::Duration};
 
+#[cfg(flutter)]
+use crate::host::AppHandle;
 use parking_lot::RwLock;
+#[cfg(not(flutter))]
 use tauri::AppHandle;
 #[cfg(any(target_os = "macos", target_os = "ios"))]
 use tokio::{
@@ -111,11 +114,11 @@ fn build_tunnel(shared: Arc<apple::Shared>, native: apple::NativeLink) -> Blueto
         worker_shared.close_session(&session_key);
         worker_shared.stop_native_session(session_key);
         if let Err(error) = result {
-            let _ = tauri::Emitter::emit(
-                &worker_shared.app,
-                "network-error",
-                format!("蓝牙数据流已关闭：{error}"),
-            );
+            #[cfg(not(flutter))]
+            use tauri::Emitter;
+            let _ = worker_shared
+                .app
+                .emit("network-error", format!("蓝牙数据流已关闭：{error}"));
         }
     });
     BluetoothTunnel { send, receive }
@@ -156,6 +159,10 @@ mod apple {
         time::Duration,
     };
 
+    #[cfg(flutter)]
+    use crate::host as tauri;
+    #[cfg(flutter)]
+    use crate::host::AppHandle;
     use objc2::{
         define_class, msg_send, rc::Retained, runtime::AnyObject, runtime::ProtocolObject,
         AnyThread, DefinedClass, MainThreadOnly, Message,
@@ -173,6 +180,7 @@ mod apple {
     };
     use parking_lot::{Mutex, RwLock};
     use serde::{Deserialize, Serialize};
+    #[cfg(not(flutter))]
     use tauri::{AppHandle, Emitter};
     use tokio::{
         sync::{mpsc, oneshot},

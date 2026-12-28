@@ -1,0 +1,27 @@
+name: neloa
+description: Encrypted nearby file transfers
+publish_to: none
+version: 0.1.14+15
+environment:
+  sdk: ">=3.10.0 <4.0.0"
+dependencies:
+  flutter:
+    sdk: flutter
+  flutter_localizations:
+    sdk: flutter
+  flutter_rust_bridge: 2.13.0
+  path_provider: ^2.1.5
+  file_selector: ^1.0.4
+  shared_preferences: ^2.5.3
+  desktop_drop: ^0.7.0
+  qr_flutter: ^4.1.0
+  zxing2: ^0.2.4
+  url_launcher: ^6.3.2
+  material_ui: ^1.14.0
+dev_dependencies:
+  flutter_test:
+    sdk: flutter
+  flutter_lints: ^6.0.0
+  shared_preferences_platform_interface: ^2.4.0
+flutter:
+  uses-material-design: true

@@ -13,6 +13,8 @@ use std::{
     time::{Duration, Instant},
 };
 
+#[cfg(flutter)]
+use crate::host::AppHandle;
 use futures_util::{stream::FuturesUnordered, FutureExt, StreamExt};
 use parking_lot::{Mutex, RwLock};
 use quinn::{
@@ -28,6 +30,7 @@ use rustls::{
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use snow::{params::NoiseParams, Builder, TransportState};
+#[cfg(not(flutter))]
 use tauri::{AppHandle, Emitter, Manager};
 
 pub(crate) mod pause;
@@ -1526,9 +1529,9 @@ async fn run_outgoing_file_transfer(
             let _ = context.app.emit("network-error", error);
         }
     }
-    #[cfg(target_os = "ios")]
+    #[cfg(all(not(flutter), target_os = "ios"))]
     let result_path = None;
-    #[cfg(not(target_os = "ios"))]
+    #[cfg(any(flutter, not(target_os = "ios")))]
     let result_path = path;
 
     match outcome {
@@ -1549,7 +1552,7 @@ async fn run_outgoing_file_transfer(
             None,
         ),
     }
-    #[cfg(target_os = "ios")]
+    #[cfg(all(not(flutter), target_os = "ios"))]
     if let Some(path) = path {
         let _ = tokio::fs::remove_file(path).await;
     }

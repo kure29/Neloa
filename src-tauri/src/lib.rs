@@ -20,15 +20,19 @@ use std::{
     sync::OnceLock,
 };
 
+#[cfg(flutter)]
+use host::{self as tauri, FilePath};
 #[cfg(not(target_os = "ios"))]
 use mdns_sd::{ServiceDaemon, ServiceEvent, ServiceInfo};
 use parking_lot::RwLock;
 use percent_encoding::percent_decode_str;
+#[cfg(not(flutter))]
 use tauri::{Emitter, Manager, WebviewWindow};
+#[cfg(not(flutter))]
 use tauri_plugin_fs::FilePath;
 use uuid::Uuid;
 
-#[cfg(any(target_os = "android", test))]
+#[cfg(all(not(flutter), any(target_os = "android", test)))]
 mod android_source;
 mod bluetooth;
 mod clipboard;
@@ -803,12 +807,12 @@ fn start_discovery(app: tauri::AppHandle, local: &LocalDevice) -> DiscoveryState
     state
 }
 
-#[tauri::command]
+#[cfg_attr(not(flutter), tauri::command)]
 fn get_local_device(state: tauri::State<'_, AppState>) -> LocalDevice {
     state.local.read().clone()
 }
 
-#[tauri::command(rename_all = "camelCase")]
+#[cfg_attr(not(flutter), tauri::command(rename_all = "camelCase"))]
 fn set_device_name(
     app: tauri::AppHandle,
     name: String,
@@ -830,7 +834,7 @@ fn set_device_name(
     Ok(local)
 }
 
-#[tauri::command]
+#[cfg_attr(not(flutter), tauri::command)]
 fn get_discovery_snapshot(state: tauri::State<'_, AppState>) -> DiscoverySnapshot {
     snapshot_from(
         &state.discovery.peers,
@@ -839,7 +843,7 @@ fn get_discovery_snapshot(state: tauri::State<'_, AppState>) -> DiscoverySnapsho
     )
 }
 
-#[tauri::command]
+#[cfg_attr(not(flutter), tauri::command)]
 fn get_security_snapshot(state: tauri::State<'_, AppState>) -> SecuritySnapshot {
     SecuritySnapshot {
         network: state.network.status(),
@@ -847,7 +851,7 @@ fn get_security_snapshot(state: tauri::State<'_, AppState>) -> SecuritySnapshot 
     }
 }
 
-#[tauri::command(rename_all = "camelCase")]
+#[cfg_attr(not(flutter), tauri::command(rename_all = "camelCase"))]
 fn set_trusted_device_alias(
     app: tauri::AppHandle,
     peer_id: String,
@@ -860,7 +864,7 @@ fn set_trusted_device_alias(
     Ok(device)
 }
 
-#[tauri::command(rename_all = "camelCase")]
+#[cfg_attr(not(flutter), tauri::command(rename_all = "camelCase"))]
 fn set_trusted_device_transport(
     app: tauri::AppHandle,
     peer_id: String,
@@ -875,12 +879,12 @@ fn set_trusted_device_transport(
     Ok(device)
 }
 
-#[tauri::command]
+#[cfg_attr(not(flutter), tauri::command)]
 fn get_relay_snapshot(state: tauri::State<'_, AppState>) -> RelaySnapshot {
     state.network.relay_status()
 }
 
-#[tauri::command(rename_all = "camelCase")]
+#[cfg_attr(not(flutter), tauri::command(rename_all = "camelCase"))]
 fn set_relay_config(
     enabled: bool,
     url: String,
@@ -892,7 +896,7 @@ fn set_relay_config(
     Ok(state.network.relay_status())
 }
 
-#[tauri::command]
+#[cfg_attr(not(flutter), tauri::command)]
 fn get_clipboard_snapshot(state: tauri::State<'_, AppState>) -> ClipboardSnapshot {
     state.clipboard.snapshot()
 }
@@ -1069,12 +1073,12 @@ fn diagnostics_snapshot(state: &AppState) -> DiagnosticsSnapshot {
     }
 }
 
-#[tauri::command]
+#[cfg_attr(not(flutter), tauri::command)]
 fn get_diagnostics_snapshot(state: tauri::State<'_, AppState>) -> DiagnosticsSnapshot {
     diagnostics_snapshot(&state)
 }
 
-#[tauri::command(rename_all = "camelCase")]
+#[cfg_attr(not(flutter), tauri::command(rename_all = "camelCase"))]
 fn set_clipboard_enabled(
     enabled: bool,
     state: tauri::State<'_, AppState>,
@@ -1103,7 +1107,7 @@ fn find_peer(state: &AppState, peer_id: &str) -> Result<PeerDevice, String> {
     Ok(peer)
 }
 
-#[tauri::command(rename_all = "camelCase")]
+#[cfg_attr(not(flutter), tauri::command(rename_all = "camelCase"))]
 async fn begin_pairing(
     peer_id: String,
     transport_preference: TransportPreference,
@@ -1116,7 +1120,7 @@ async fn begin_pairing(
         .await
 }
 
-#[tauri::command(rename_all = "camelCase")]
+#[cfg_attr(not(flutter), tauri::command(rename_all = "camelCase"))]
 async fn decide_pairing(
     session_id: String,
     accepted: bool,
@@ -1125,13 +1129,13 @@ async fn decide_pairing(
     state.network.confirm_pairing(session_id, accepted).await
 }
 
-#[tauri::command(rename_all = "camelCase")]
+#[cfg_attr(not(flutter), tauri::command(rename_all = "camelCase"))]
 async fn measure_lan(peer_id: String, state: tauri::State<'_, AppState>) -> Result<u64, String> {
     let peer = find_peer(&state, &peer_id)?;
     state.network.measure_lan(peer).await
 }
 
-#[tauri::command(rename_all = "camelCase")]
+#[cfg_attr(not(flutter), tauri::command(rename_all = "camelCase"))]
 async fn send_test_message(
     peer_id: String,
     text: String,
@@ -1141,7 +1145,7 @@ async fn send_test_message(
     state.network.send_test_message(peer, text).await
 }
 
-#[tauri::command(rename_all = "camelCase")]
+#[cfg_attr(not(flutter), tauri::command(rename_all = "camelCase"))]
 async fn start_file_transfer(
     app: tauri::AppHandle,
     peer_id: String,
@@ -1159,11 +1163,11 @@ async fn start_file_transfer(
     .await
     .map_err(|error| format!("准备待发送文件失败：{error}"))??;
 
-    #[cfg(target_os = "ios")]
+    #[cfg(all(not(flutter), target_os = "ios"))]
     let sandbox_copy = prepared.source.local_path();
     prepared.batch = batch;
     let result = network.start_file_transfer(peer, prepared);
-    #[cfg(target_os = "ios")]
+    #[cfg(all(not(flutter), target_os = "ios"))]
     if result.is_err() {
         if let Some(path) = sandbox_copy {
             let _ = fs::remove_file(path);
@@ -1172,7 +1176,7 @@ async fn start_file_transfer(
     result
 }
 
-#[tauri::command(rename_all = "camelCase")]
+#[cfg_attr(not(flutter), tauri::command(rename_all = "camelCase"))]
 async fn decide_file_offer(
     transfer_id: String,
     accepted: bool,
@@ -1181,7 +1185,7 @@ async fn decide_file_offer(
     state.network.decide_file_offer(transfer_id, accepted).await
 }
 
-#[tauri::command(rename_all = "camelCase")]
+#[cfg_attr(not(flutter), tauri::command(rename_all = "camelCase"))]
 fn set_file_paused(
     transfer_id: String,
     paused: bool,
@@ -1190,7 +1194,7 @@ fn set_file_paused(
     controls.set(&transfer_id, paused)
 }
 
-#[tauri::command(rename_all = "camelCase")]
+#[cfg_attr(not(flutter), tauri::command(rename_all = "camelCase"))]
 async fn cancel_file_transfer(
     transfer_id: String,
     state: tauri::State<'_, AppState>,
@@ -1198,7 +1202,7 @@ async fn cancel_file_transfer(
     state.network.cancel_file_transfer(transfer_id).await
 }
 
-#[tauri::command(rename_all = "camelCase")]
+#[cfg_attr(not(flutter), tauri::command(rename_all = "camelCase"))]
 fn revoke_trusted_device(
     app: tauri::AppHandle,
     peer_id: String,
@@ -1273,7 +1277,7 @@ fn inspect_selected_file(app: &tauri::AppHandle, path: &str) -> Result<SelectedF
     let file_path: FilePath = path.parse().expect("FilePath parsing is infallible");
     let name = safe_selected_file_name(&file_path);
 
-    #[cfg(target_os = "android")]
+    #[cfg(all(not(flutter), target_os = "android"))]
     if matches!(&file_path, FilePath::Url(url) if url.scheme() == "content") {
         let asset = android_source::open(app, path)?;
         return Ok(SelectedFile {
@@ -1284,7 +1288,7 @@ fn inspect_selected_file(app: &tauri::AppHandle, path: &str) -> Result<SelectedF
         });
     }
 
-    #[cfg(not(target_os = "android"))]
+    #[cfg(any(flutter, not(target_os = "android")))]
     let _ = app;
     let local_path = local_file_path(file_path)?;
     let metadata =
@@ -1317,7 +1321,7 @@ fn prepare_transfer_source(
     let file_path: FilePath = path.parse().expect("FilePath parsing is infallible");
     let name = safe_selected_file_name(&file_path);
 
-    #[cfg(target_os = "android")]
+    #[cfg(all(not(flutter), target_os = "android"))]
     if matches!(&file_path, FilePath::Url(url) if url.scheme() == "content") {
         let asset = android_source::open(app, path)?;
         let cache = app
@@ -1335,7 +1339,7 @@ fn prepare_transfer_source(
         });
     }
 
-    #[cfg(not(target_os = "android"))]
+    #[cfg(any(flutter, not(target_os = "android")))]
     let _ = app;
     let source = local_file_path(file_path)?;
     if folder {
@@ -1366,20 +1370,72 @@ fn prepare_transfer_source(
     })
 }
 
-#[tauri::command]
+#[cfg_attr(not(flutter), tauri::command)]
 async fn inspect_file(app: tauri::AppHandle, path: String) -> Result<SelectedFile, String> {
     tauri::async_runtime::spawn_blocking(move || inspect_selected_file(&app, &path))
         .await
         .map_err(|error| format!("检查文件信息失败：{error}"))?
 }
 
+fn initialize(app: &tauri::AppHandle) -> Result<AppState, String> {
+    let app_data_dir = app
+        .path()
+        .app_data_dir()
+        .map_err(|error| format!("无法定位应用数据目录：{error}"))?;
+    let device_settings = DeviceSettingsStore::load(
+        app_data_dir.join("device-settings.json"),
+        default_device_name(),
+    )?;
+    let local = local_device(app, device_settings.name());
+    let trust = TrustStore::load(app_data_dir.join("trusted-devices.json"))?;
+    let clipboard = ClipboardService::load(app.clone(), app_data_dir.join("settings.json"));
+    let relay_settings = RelaySettingsStore::load(app_data_dir.join("relay-settings.json"))?;
+    let relay_directive = relay_settings.directive();
+    let discovery = start_discovery(app.clone(), &local);
+    let peer_to_peer =
+        peer_to_peer::start(app.clone(), local.clone(), Arc::clone(&discovery.peers));
+    let (bluetooth, bluetooth_incoming) =
+        bluetooth::start(app.clone(), local.clone(), Arc::clone(&discovery.peers));
+    let network = match NoiseIdentity::load_or_create() {
+        Ok(identity) => NetworkHandle::start(NetworkStartup {
+            app: app.clone(),
+            local: local.clone(),
+            identity,
+            trust: trust.clone(),
+            clipboard: clipboard.clone(),
+            port: SERVICE_PORT,
+            peers: Arc::clone(&discovery.peers),
+            relay_directive,
+            peer_to_peer,
+            bluetooth,
+            bluetooth_incoming,
+        }),
+        Err(error) => {
+            NetworkHandle::unavailable(error, SERVICE_PORT, relay_directive, local.clone())
+        }
+    };
+    clipboard.configure(network.clone(), Arc::clone(&discovery.peers), trust.clone())?;
+
+    Ok(AppState {
+        local: RwLock::new(local),
+        discovery,
+        network,
+        trust,
+        clipboard,
+        relay_settings,
+        device_settings,
+    })
+}
+
 /// Set once a tray icon is actually live. The Windows and Linux close button
 /// hides the window so discovery keeps running in the background; without a
 /// tray that window is unreachable and the process can only be killed from the
 /// task manager, so hiding is only offered when there is a way back.
+#[cfg(not(flutter))]
 #[cfg(all(desktop, not(target_os = "macos")))]
 static TRAY_READY: AtomicBool = AtomicBool::new(false);
 
+#[cfg(not(flutter))]
 #[cfg(desktop)]
 fn reveal_main_window(app: &tauri::AppHandle) {
     let Some(window) = app.get_webview_window("main") else {
@@ -1392,6 +1448,7 @@ fn reveal_main_window(app: &tauri::AppHandle) {
 
 /// Left click reveals the window; the menu is the explicit way out, since a
 /// hidden window leaves no other affordance to quit.
+#[cfg(not(flutter))]
 #[cfg(all(desktop, not(target_os = "macos")))]
 fn install_tray(app: &tauri::AppHandle) -> tauri::Result<()> {
     use tauri::{
@@ -1434,6 +1491,7 @@ fn install_tray(app: &tauri::AppHandle) -> tauri::Result<()> {
 /// Hiding the window is only recoverable while a tray icon is live. macOS uses
 /// its Dock icon to reopen a hidden main window, while Windows and Linux need a
 /// successfully installed tray icon.
+#[cfg(not(flutter))]
 #[cfg(desktop)]
 fn hiding_is_recoverable() -> bool {
     #[cfg(not(target_os = "macos"))]
@@ -1446,7 +1504,8 @@ fn hiding_is_recoverable() -> bool {
     }
 }
 
-#[tauri::command]
+#[cfg(not(flutter))]
+#[cfg_attr(not(flutter), tauri::command)]
 #[cfg(desktop)]
 fn window_action(window: WebviewWindow, action: &str) -> Result<(), String> {
     let result = match action {
@@ -1474,12 +1533,14 @@ fn window_action(window: WebviewWindow, action: &str) -> Result<(), String> {
     result.map_err(|problem| problem.to_string())
 }
 
-#[tauri::command]
+#[cfg(not(flutter))]
+#[cfg_attr(not(flutter), tauri::command)]
 #[cfg(mobile)]
 fn window_action(_window: WebviewWindow, _action: &str) -> Result<(), String> {
     Err("移动端不支持桌面窗口操作".to_string())
 }
 
+#[cfg(not(flutter))]
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let builder = tauri::Builder::default();
@@ -1503,51 +1564,7 @@ pub fn run() {
             #[cfg(not(mobile))]
             migrate_legacy_app_data(app.handle())?;
 
-            let app_data_dir = app
-                .path()
-                .app_data_dir()
-                .map_err(|error| format!("无法定位应用数据目录：{error}"))?;
-            let device_settings = DeviceSettingsStore::load(
-                app_data_dir.join("device-settings.json"),
-                default_device_name(),
-            )?;
-            let local = local_device(app.handle(), device_settings.name());
-            let trust = TrustStore::load(app_data_dir.join("trusted-devices.json"))?;
-            let clipboard =
-                ClipboardService::load(app.handle().clone(), app_data_dir.join("settings.json"));
-            let relay_settings =
-                RelaySettingsStore::load(app_data_dir.join("relay-settings.json"))?;
-            let relay_directive = relay_settings.directive();
-            let discovery = start_discovery(app.handle().clone(), &local);
-            let peer_to_peer = peer_to_peer::start(
-                app.handle().clone(),
-                local.clone(),
-                Arc::clone(&discovery.peers),
-            );
-            let (bluetooth, bluetooth_incoming) = bluetooth::start(
-                app.handle().clone(),
-                local.clone(),
-                Arc::clone(&discovery.peers),
-            );
-            let network = match NoiseIdentity::load_or_create() {
-                Ok(identity) => NetworkHandle::start(NetworkStartup {
-                    app: app.handle().clone(),
-                    local: local.clone(),
-                    identity,
-                    trust: trust.clone(),
-                    clipboard: clipboard.clone(),
-                    port: SERVICE_PORT,
-                    peers: Arc::clone(&discovery.peers),
-                    relay_directive,
-                    peer_to_peer,
-                    bluetooth,
-                    bluetooth_incoming,
-                }),
-                Err(error) => {
-                    NetworkHandle::unavailable(error, SERVICE_PORT, relay_directive, local.clone())
-                }
-            };
-            clipboard.configure(network.clone(), Arc::clone(&discovery.peers), trust.clone())?;
+            let state = initialize(app.handle())?;
 
             // Non-fatal: without it the close button falls back to minimising,
             // which is worse but still recoverable.
@@ -1559,15 +1576,7 @@ pub fn run() {
                 }
             }
 
-            app.manage(AppState {
-                local: RwLock::new(local),
-                discovery,
-                network,
-                trust,
-                clipboard,
-                relay_settings,
-                device_settings,
-            });
+            app.manage(state);
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
