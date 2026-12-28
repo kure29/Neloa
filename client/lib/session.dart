@@ -50,6 +50,27 @@ String bytes(num n) {
 Future<dynamic> _native(String op, Data args) async =>
     jsonDecode(await rust.command(request: jsonEncode({...args, 'op': op})));
 
+// Rust binds the batch id to the authenticated device and exact manifest.
+typedef _BatchKey = (String, String, String);
+_BatchKey? _batchKey(Data item) => item['batch'] == null
+    ? null
+    : (
+        item['peerId'] as String,
+        item['destination'] as String,
+        item['batch']['id'] as String,
+      );
+
+class _Consent {
+  _Consent(this.accepted, Data batch)
+    : remaining = {
+        for (var i = 0; i < batch['files'].length; i++)
+          if (i != batch['index']) i,
+      };
+  final bool accepted;
+  final Set<int> remaining;
+  final age = Stopwatch()..start();
+}
+
 class Session extends ChangeNotifier {
   Session({Request? request}) : _request = request ?? _native;
   final Request _request;
@@ -77,6 +98,7 @@ class Session extends ChangeNotifier {
   String? failure;
   bool ready = false;
   bool _closed = false;
+  final _consents = <_BatchKey, _Consent>{};
   final _pending = <String, Data>{};
   int? _frame;
   Future<void> _saving = Future.value();
@@ -259,11 +281,34 @@ class Session extends ChangeNotifier {
     }
   }
 
+  bool _applyConsent(Data item) {
+    final key = _batchKey(item);
+    final consent = _consents[key];
+    if (consent == null || consent.age.elapsed >= const Duration(minutes: 30)) {
+      return false;
+    }
+    if (!consent.remaining.remove(item['batch']['index'])) return false;
+    unawaited(
+      run(() async {
+        await call('decide', {
+          'transferId': item['transferId'],
+          'accepted': consent.accepted,
+        });
+      }),
+    );
+    return true;
+  }
+
   void enqueue(Data data) {
     final id = data['sessionId'] ?? data['transferId'];
     if (!decisions.value.any(
       (d) => (d['sessionId'] ?? d['transferId']) == id,
     )) {
+      if (_applyConsent(data)) return;
+      // A repeated index needs fresh consent for this file alone.
+      if (_consents.containsKey(_batchKey(data))) {
+        data = {...data, 'batch': null};
+      }
       decisions.value = [...decisions.value, data];
     }
   }
@@ -281,7 +326,17 @@ class Session extends ChangeNotifier {
       key: item[key],
       'accepted': accepted,
     });
+    if (_closed) return;
     dismiss(item[key]);
+    final batchKey = _batchKey(item);
+    if (batchKey == null) return;
+    if (_consents.length >= 64) _consents.remove(_consents.keys.first);
+    _consents[batchKey] = _Consent(accepted, item['batch']);
+    for (final pending in decisions.value) {
+      if (_batchKey(pending) != batchKey) continue;
+      dismiss(pending['transferId']);
+      enqueue(pending);
+    }
   }
 
   void saveHistory(List<Data> rows) {

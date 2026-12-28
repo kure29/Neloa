@@ -84,6 +84,7 @@ class _DecisionState extends State<Decision> {
   Widget build(BuildContext context) {
     final d = widget.item, pair = d['sessionId'] != null;
     final title = pair ? '与 ${d['peer']['name']} 配对' : '${d['peerName']} 想发送文件';
+    final files = (d['batch']?['files'] as List?)?.cast<Data>();
     final warning = Theme.of(context).colorScheme.error;
     return SafeArea(
       child: AlertDialog(
@@ -136,8 +137,17 @@ class _DecisionState extends State<Decision> {
                   style: TextStyle(color: match! ? Colors.teal : warning),
                 ),
             ] else ...[
-              Text(d['name'], style: Theme.of(context).textTheme.titleMedium),
-              Text(bytes(d['size'])),
+              if (files == null) ...[
+                Text(d['name'], style: Theme.of(context).textTheme.titleMedium),
+                Text(bytes(d['size'])),
+              ] else ...[
+                Text(
+                  '${files.length} 个文件，共 ${bytes(files.fold<int>(0, (n, f) => n + (f['size'] as int)))}',
+                  style: Theme.of(context).textTheme.titleMedium,
+                ),
+                for (final file in files)
+                  Text("${file['name']} · ${bytes(file['size'])}"),
+              ],
               const SizedBox(height: 12),
               Text("保存至 ${d['destination']}"),
               if (d['availableBytes'] != null)
@@ -151,11 +161,17 @@ class _DecisionState extends State<Decision> {
         actions: [
           TextButton(
             onPressed: busy ? null : () => decide(false),
-            child: const Text('拒绝'),
+            child: Text(files == null ? '拒绝' : '拒绝全部'),
           ),
           FilledButton(
             onPressed: busy || match == false ? null : () => decide(true),
-            child: Text(pair ? '数字一致，确认' : '接收文件'),
+            child: Text(
+              pair
+                  ? '数字一致，确认'
+                  : files == null
+                  ? '接收文件'
+                  : '接收全部 ${files.length} 项',
+            ),
           ),
         ],
       ),

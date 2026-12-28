@@ -49,9 +49,9 @@ Session session(List<String> calls) {
     'discovery': {
       'peers': [peer],
     },
-    'relay': <String,dynamic>{},
+    'relay': <String, dynamic>{},
     'directory': {'path': 'Downloads'},
-    'clipboard': <String,dynamic>{},
+    'clipboard': <String, dynamic>{},
   });
   return s;
 }
@@ -114,7 +114,75 @@ void main() {
     expect(calls, ['send']);
     expect(s.files, isEmpty);
   });
-  for (final width in [360.0, 1100.0]) {
+  for (final accept in [true, false]) {
+    test(
+      'batch choice $accept binds peer, folder and a single use of each index',
+      () async {
+        final replies = <Data>[];
+        final s = Session(
+          request: (op, args) async {
+            expect(op, 'decide');
+            replies.add(args);
+          },
+        );
+        Data offer(String id, int index) => {
+          ...task,
+          'transferId': id,
+          'destination': 'Downloads',
+          'name': '$index.pdf',
+          'batch': {
+            'id': 'bound-by-rust',
+            'index': index,
+            'files': [
+              for (int i = 0; i < 3; i++) {'name': '$i.pdf', 'size': 100},
+            ],
+          },
+        };
+        s.event('file-offer', offer('a', 0));
+        s.event('file-offer', offer('b', 1));
+        s.event('pairing-request', {...pair, 'sessionId': 'other'});
+        expect(replies, isEmpty);
+        await s.decide(s.decisions.value.first, accept);
+        s.event('file-offer', {...offer('c', 2), 'peerId': 'other'});
+        s.event('file-offer', {...offer('d', 2), 'destination': 'Documents'});
+        s.event('file-offer', offer('e', 2));
+        s.event('file-offer', offer('f', 2));
+        expect(replies, [
+          for (final id in ['a', 'b', 'e'])
+            {'transferId': id, 'accepted': accept},
+        ]);
+        expect(
+          s.decisions.value.map((d) => d['sessionId'] ?? d['transferId']),
+          ['other', 'c', 'd', 'f'],
+        );
+        expect(s.decisions.value.last['batch'], isNull);
+        s.dispose();
+      },
+    );
+  }
+  testWidgets(
+    'disconnect during consent closes offer and preserves failure for retry',
+    (tester) async {
+      final s = session([]);
+      s.event('file-offer', {...task, 'destination': 'Downloads'});
+      s.event('file-transfer-progress', task);
+      s.event('file-transfer-progress', {...task, 'transferred': 2});
+      s.event('file-transfer-result', {
+        ...task,
+        'atMs': 0,
+        'status': 'failed',
+        'message': '连接断开',
+        'path': 'demo.pdf',
+      });
+      await tester.pump();
+      expect(s.decisions.value, isEmpty);
+      expect(s.progress.value, isEmpty);
+      expect(s.history.value.single['status'], 'failed');
+      expect(s.history.value.single['path'], 'demo.pdf');
+      s.dispose();
+    },
+  );
+  for (final width in [320.0, 360.0, 1100.0]) {
     testWidgets('devices, decisions and live progress at $width', (
       tester,
     ) async {

@@ -11,8 +11,9 @@ Future<void> main(List<String> args) async {
     externalLibrary: ExternalLibrary.open(File(args.single).absolute.path),
   );
   final result = await api.listen().first.timeout(const Duration(seconds: 8));
-  if (jsonDecode(result)['event'] != 'ready')
+  if (jsonDecode(result)['event'] != 'ready') {
     throw StateError('Missing ready event');
+  }
   try {
     await api.command(request: '{"op":"snapshot"}');
     throw StateError('Uninitialized core accepted command');

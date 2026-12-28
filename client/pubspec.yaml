@@ -18,6 +18,7 @@ dependencies:
   zxing2: ^0.2.4
   url_launcher: ^6.3.2
   material_ui: ^1.14.0
+  share_plus: ^13.3.1
 dev_dependencies:
   flutter_test:
     sdk: flutter

@@ -1,6 +1,7 @@
 import 'dart:io';
 import 'package:material_ui/material_ui.dart';
 import 'package:url_launcher/url_launcher.dart';
+import 'package:share_plus/share_plus.dart';
 import 'session.dart';
 
 class Empty extends StatelessWidget {
@@ -285,6 +286,21 @@ class _RecordsState extends State<Records> {
                                 if (action == 'retry') {
                                   await s.send(r['peerId'], retry: r);
                                 }
+                                if (action == 'share' && context.mounted) {
+                                  final box =
+                                      context.findRenderObject() as RenderBox;
+                                  final anchor =
+                                      box.localToGlobal(Offset.zero) & box.size;
+                                  if (!await File(path!).exists()) {
+                                    throw '文件已移动或删除';
+                                  }
+                                  await SharePlus.instance.share(
+                                    ShareParams(
+                                      files: [XFile(path)],
+                                      sharePositionOrigin: anchor,
+                                    ),
+                                  );
+                                }
                                 if (action == 'open' &&
                                     !await launchUrl(File(path!).parent.uri)) {
                                   throw '无法打开文件夹';
@@ -295,6 +311,11 @@ class _RecordsState extends State<Records> {
                                   const PopupMenuItem(
                                     value: 'retry',
                                     child: Text('重试'),
+                                  ),
+                                if (!desktop && !sent && path != null && ok)
+                                  const PopupMenuItem(
+                                    value: 'share',
+                                    child: Text('分享或保存文件'),
                                   ),
                                 if (desktop && path != null && ok)
                                   const PopupMenuItem(

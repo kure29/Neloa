@@ -52,7 +52,7 @@ val nativeSources = tasks.register<Sync>("nativeSources") {
     }
     into(layout.buildDirectory.dir("generated/neloa/kotlin"))
 }
-android.sourceSets["main"].java.srcDir(nativeSources)
+android.sourceSets["main"].java.srcDir(layout.buildDirectory.dir("generated/neloa/kotlin").get().asFile)
 val nativeLibs = layout.buildDirectory.dir("generated/neloa/libs")
 val buildRust = tasks.register<Exec>("buildRust") {
     workingDir("../../rust")
@@ -60,5 +60,5 @@ val buildRust = tasks.register<Exec>("buildRust") {
     commandLine("cargo", "ndk", "-t", "arm64-v8a", "--platform", "26", "-o",
         nativeLibs.get().asFile.absolutePath, "build", "--locked", "--release")
 }
-android.sourceSets["main"].jniLibs.srcDir(nativeLibs)
+android.sourceSets["main"].jniLibs.srcDir(nativeLibs.get().asFile)
 tasks.named("preBuild") { dependsOn(nativeSources, buildRust) }
