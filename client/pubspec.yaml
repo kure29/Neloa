@@ -1,7 +1,7 @@
 name: neloa
 description: Encrypted nearby file transfers
 publish_to: none
-version: 0.1.14+15
+version: 0.1.14+1007
 environment:
   sdk: ">=3.10.0 <4.0.0"
 dependencies:
