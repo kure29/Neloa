@@ -388,7 +388,7 @@
   border-color: var(--primary);
 }
 
-.drow.incompatible .drow-main {
+.drow.incompatible:not(.selected) .drow-main {
   color: var(--ink-3);
 }
 
@@ -854,4 +854,49 @@
     right: var(--s4);
     width: 280px;
   }
+}
+
+.sidebar-empty .row-action {
+  display: block;
+  margin-top: var(--s2);
+  color: var(--primary);
+}
+
+.peer-progress {
+  width: 100%;
+  height: 3px;
+  margin-top: 3px;
+  accent-color: var(--primary);
+}
+
+.selected .peer-progress {
+  accent-color: var(--on-primary);
+}
+
+.shell-desktop .transfer {
+  position: relative;
+}
+
+.transfer-link {
+  padding: 0;
+  border: 0;
+  background: none;
+  text-align: left;
+  font-weight: 500;
+}
+
+.transfer-link::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: 1;
+}
+
+.shell-desktop .transfer-head .icon-btn {
+  position: relative;
+  z-index: 2;
+}
+
+.transfer-link:hover {
+  color: var(--primary);
 }

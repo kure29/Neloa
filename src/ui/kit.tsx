@@ -3,6 +3,7 @@ import {
   useContext,
   useLayoutEffect,
   useRef,
+  useState,
   type ButtonHTMLAttributes,
   type ReactNode,
 } from "react";
@@ -37,6 +38,29 @@ export function IconButton({
     <button className={cx("icon-btn", className)} aria-label={label} title={label} {...rest}>
       <Icon name={icon} />
     </button>
+  );
+}
+
+export function DiscoveryRefresh({ refresh, className }: {
+  refresh: (announce: boolean) => Promise<void>;
+  className?: string;
+}) {
+  const [busy, setBusy] = useState(false);
+  return (
+    <IconButton
+      icon="scan"
+      label="重新查找设备"
+      className={cx(className, busy && "refreshing")}
+      disabled={busy}
+      onClick={async () => {
+        setBusy(true);
+        try {
+          await Promise.all([refresh(true), new Promise(resolve => setTimeout(resolve, 500))]);
+        } finally {
+          setBusy(false);
+        }
+      }}
+    />
   );
 }
 
@@ -149,7 +173,9 @@ export function EmptyState({
   icon,
   title,
   description,
+  children,
 }: {
+  children?: ReactNode;
   icon: IconName;
   title: string;
   description: string;
@@ -161,6 +187,7 @@ export function EmptyState({
       </span>
       <strong>{title}</strong>
       <p>{description}</p>
+      {children}
     </div>
   );
 }

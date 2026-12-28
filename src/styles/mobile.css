@@ -377,3 +377,22 @@
 .shell-mobile .setting-input-row .btn {
   height: var(--control-h);
 }
+
+.mobile-header .row-link {
+  padding: 0;
+  border: 0;
+  background: none;
+  text-align: left;
+}
+
+.peer-group {
+  padding: var(--s2) var(--s3);
+  font-size: var(--text-small);
+  color: var(--ink-2);
+  background: var(--paper-2);
+}
+
+.peer-row-copy .peer-activity {
+  color: var(--primary);
+  font-variant-numeric: tabular-nums;
+}

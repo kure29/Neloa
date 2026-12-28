@@ -1,6 +1,6 @@
 import type { NeloaState } from "../lib/useNeloa";
 import { Icon } from "../ui/icons";
-import { IconButton, StatusDot, cx } from "../ui/kit";
+import { DiscoveryRefresh, StatusDot, cx } from "../ui/kit";
 import { Overlays } from "../ui/overlays";
 import { CurrentView, TABS } from "../views";
 
@@ -29,19 +29,20 @@ export function MobileShell({ app }: { app: NeloaState }) {
       </a>
 
       <header className="mobile-header">
-        <div className="row-body">
+        <button
+          type="button"
+          className="row-body row-link"
+          aria-label={`打开设置，当前设备 ${app.deviceName}，${presence}`}
+          onClick={() => app.setView("settings")}
+        >
           <strong className="truncate">{app.deviceName}</strong>
           <span className="truncate">
             <StatusDot tone={app.discovery.error ? "danger" : app.discovery.active ? "ok" : "warn"} />
             {presence}
           </span>
-        </div>
+        </button>
         {app.view === "radar" && (
-          <IconButton
-            icon="scan"
-            label="重新查找设备"
-            onClick={() => void app.refreshDiscovery(true)}
-          />
+          <DiscoveryRefresh refresh={app.refreshDiscovery} />
         )}
       </header>
 

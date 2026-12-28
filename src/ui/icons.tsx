@@ -42,6 +42,8 @@ export type IconName =
   | "chevron"
   | "alert"
   | "trash"
+  | "upload"
+  | "copy"
   | "download"
   | "file"
   | "link"
@@ -237,6 +239,19 @@ const PATHS: Record<IconName, ReactNode> = {
       <path d="M3.6 5.4h12.8" />
       <path d="M8 5.4V4.1a1.5 1.5 0 0 1 1.5-1.5h1a1.5 1.5 0 0 1 1.5 1.5v1.3" />
       <path d="M5.6 5.4l.7 10a1.5 1.5 0 0 0 1.5 1.4h4.4a1.5 1.5 0 0 0 1.5-1.4l.7-10" />
+    </>
+  ),
+  copy: (
+    <>
+      <rect x="7" y="7" width="9.5" height="9.5" rx="1.8" />
+      <path d="M13 7V5.3A1.8 1.8 0 0 0 11.2 3.5H5.3A1.8 1.8 0 0 0 3.5 5.3v5.9A1.8 1.8 0 0 0 5.3 13H7" />
+    </>
+  ),
+  upload: (
+    <>
+      <path d="M10 12.6V3.2" />
+      <path d="M6.2 6.8L10 3l3.8 3.8" />
+      <path d="M3.6 14.4v1.5a1.5 1.5 0 0 0 1.5 1.5h9.8a1.5 1.5 0 0 0 1.5-1.5v-1.5" />
     </>
   ),
   download: (

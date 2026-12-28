@@ -108,7 +108,9 @@ export function HistoryView({ app }: { app: NeloaState }) {
           icon="clock"
           title="还没有传输记录"
           description="与设备配对后发送文件，记录会出现在这里。"
-        />
+        >
+          <Button size="sm" onClick={() => app.setView("radar")}>前往设备页</Button>
+        </EmptyState>
       ) : groups.length === 0 ? (
         <div className="card-empty">
           {query.trim() ? (
@@ -144,7 +146,7 @@ export function HistoryView({ app }: { app: NeloaState }) {
 
               return (
                 <li className="record" key={record.id}>
-                  <span className={cx("record-direction", record.direction)}>
+                  <span className={cx("record-direction", record.direction, record.status)}>
                     <Icon name={record.direction === "sent" ? "sent" : "received"} />
                   </span>
                   <div className="record-body">

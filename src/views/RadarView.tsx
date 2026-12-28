@@ -1,6 +1,6 @@
-import type { MouseEvent } from "react";
+import { Fragment, type MouseEvent } from "react";
 
-import { formatBytes, peerIsCompatible, platformLabel } from "../lib/format";
+import { formatBytes, peerIsCompatible, platformLabel, transferPercent, transferStageLabel } from "../lib/format";
 import type { NeloaState } from "../lib/useNeloa";
 import { Badge, Button, DeviceAvatar, IconButton, PageHeader, cx } from "../ui/kit";
 import { Icon } from "../ui/icons";
@@ -17,7 +17,10 @@ export function RadarView({ app }: { app: NeloaState }) {
     ? `${app.selectedFiles[0].name} · ${formatBytes(selectedSize)}`
     : `${app.selectedFiles.length} 个文件 · ${formatBytes(selectedSize)}`;
   const showFileSelection = app.selectedFiles.length > 0;
-  const trustedPeersOnline = peers.filter((peer) => app.trustedIds.has(peer.id)).length;
+  const paired = peers.filter(peer => app.trustedIds.has(peer.id));
+  const nearby = peers.filter(peer => !app.trustedIds.has(peer.id));
+  const grouped = paired.length > 0 && nearby.length > 0;
+  const orderedPeers = grouped ? [...paired, ...nearby] : peers;
   const discoveryLive = app.discovery.active && !app.discovery.error;
   const discoveryTone = app.discovery.error ? "danger" : discoveryLive ? "ok" : "neutral";
   const discoveryLabel = app.discovery.error ? "发现异常" : discoveryLive ? "搜索中" : "启动中";
@@ -52,7 +55,7 @@ export function RadarView({ app }: { app: NeloaState }) {
           id="available-devices-title"
           title="可用设备"
           subtitle={peers.length > 0
-            ? `${peers.length} 台设备在线${trustedPeersOnline > 0 ? "，选择已配对设备开始传输" : ""}`
+            ? `${peers.length} 台设备在线${paired.length > 0 ? "，选择已配对设备开始传输" : ""}`
             : app.discovery.error
               ? "设备发现暂不可用"
               : app.discovery.active
@@ -71,7 +74,9 @@ export function RadarView({ app }: { app: NeloaState }) {
 
         {peers.length > 0 ? (
           <div className="peer-list">
-            {peers.map((peer) => {
+            {orderedPeers.map((peer, index) => {
+              const transfer = app.transfers.find(item => item.peerId === peer.id);
+              const groupTitle = grouped && (index === 0 ? "已配对" : index === paired.length ? "附近的新设备" : null);
               const active = peer.id === app.selectedPeerId && app.selectedPeerTrusted;
               const trustedDevice = app.trustedDevicesById.get(peer.id);
               const trusted = Boolean(trustedDevice);
@@ -82,82 +87,88 @@ export function RadarView({ app }: { app: NeloaState }) {
               const transportPreference = app.transportPreferenceFor(peer.id);
 
               return (
-                <div
-                  key={peer.id}
-                  className={cx("peer-row", active && "selected", !compatible && "incompatible")}
-                >
-                  <button
-                    type="button"
-                    className="peer-row-main"
-                    aria-pressed={active}
-                    aria-label={trusted
-                      ? `${displayName}，${platformLabel(peer.platform)}，${active ? "已选择，再次点击取消选择" : "已配对，选择设备"}`
-                      : `${displayName}，${platformLabel(peer.platform)}，配对设备`}
-                    disabled={!compatible || app.busyAction === "pair"}
-                    onClick={() => {
-                      if (trusted) {
-                        app.setSelectedPeerId(active ? null : peer.id);
-                      } else {
-                        pairOrChooseRoute(peer.id);
-                      }
-                    }}
-                  >
-                    <DeviceAvatar
-                      platform={peer.platform}
-                      size={44}
-                      online
-                      trusted={trusted}
-                      incompatible={!compatible}
-                    />
-                    <span className="peer-row-copy">
-                      <span className="peer-row-name">
-                        <strong className="truncate" title={displayName}>{displayName}</strong>
-                      </span>
-                      <small className={cx(!compatible && "warn")}>
-                        {alias && <>{peer.name} · </>}
-                        {platformLabel(peer.platform)} · {compatible
-                          ? trusted ? "已配对" : "尚未配对"
-                          : "版本不兼容"}
-                      </small>
-                    </span>
-                  </button>
-
-                  <span className="peer-row-actions">
-                    {!compatible ? (
-                      <Badge tone="warn">需更新</Badge>
-                    ) : (
-                      <>
-                        {trusted && active && <LanSpeedButton app={app} peer={peer} />}
-                        <TransportSelect
-                          app={app}
-                          peer={peer}
-                          displayName={displayName}
-                          id={transportSelectId(peer.id)}
-                        />
-                        {trusted ? (
-                          active && (
-                            <IconButton
-                              className="peer-selected-mark"
-                              icon="check"
-                              label={`取消选择 ${displayName}`}
-                              onClick={() => app.setSelectedPeerId(null)}
-                            />
-                          )
-                        ) : (
-                          <Button
-                            className={cx("peer-pair", transportPreference === "ask" && "awaiting-route")}
-                            size="sm"
-                            disabled={app.busyAction === "pair"}
-                            onClick={() => pairOrChooseRoute(peer.id)}
-                          >
-                            {pairBusy ? <Icon className="spin" name="scan" size={14} /> : null}
-                            {pairBusy ? "配对中…" : "配对"}
-                          </Button>
+                <Fragment key={peer.id}>
+                  {groupTitle && <h3 className="peer-group">{groupTitle}</h3>}
+                  <div className={cx("peer-row", active && "selected", !compatible && "incompatible")}>
+                    <button
+                      type="button"
+                      className="peer-row-main"
+                      aria-pressed={active}
+                      aria-label={trusted
+                        ? `${displayName}，${platformLabel(peer.platform)}，${active ? "已选择，再次点击取消选择" : "已配对，选择设备"}`
+                        : `${displayName}，${platformLabel(peer.platform)}，配对设备`}
+                      disabled={!compatible || app.busyAction === "pair"}
+                      onClick={() => {
+                        if (trusted) {
+                          app.setSelectedPeerId(active ? null : peer.id);
+                        } else {
+                          pairOrChooseRoute(peer.id);
+                        }
+                      }}
+                    >
+                      <DeviceAvatar
+                        platform={peer.platform}
+                        size={44}
+                        online
+                        trusted={trusted}
+                        incompatible={!compatible}
+                      />
+                      <span className="peer-row-copy">
+                        <span className="peer-row-name">
+                          <strong className="truncate" title={displayName}>{displayName}</strong>
+                        </span>
+                        <small className={cx(!compatible && "warn")}>
+                          {alias && <>{peer.name} · </>}
+                          {platformLabel(peer.platform)} · {compatible
+                            ? trusted ? "已配对" : "尚未配对"
+                            : "版本不兼容"}
+                        </small>
+                        {compatible && transfer && (
+                          <small className="peer-activity">
+                            {transferStageLabel(transfer)}
+                            {transfer.stage === "transferring" && ` ${transferPercent(transfer)}%`}
+                          </small>
                         )}
-                      </>
-                    )}
-                  </span>
-                </div>
+                      </span>
+                    </button>
+
+                    <span className="peer-row-actions">
+                      {!compatible ? (
+                        <Badge tone="warn">需更新</Badge>
+                      ) : (
+                        <>
+                          {trusted && active && <LanSpeedButton app={app} peer={peer} />}
+                          <TransportSelect
+                            app={app}
+                            peer={peer}
+                            displayName={displayName}
+                            id={transportSelectId(peer.id)}
+                          />
+                          {trusted ? (
+                            active && (
+                              <IconButton
+                                className="peer-selected-mark"
+                                icon="check"
+                                label={`取消选择 ${displayName}`}
+                                onClick={() => app.setSelectedPeerId(null)}
+                              />
+                            )
+                          ) : (
+                            <Button
+                              className={cx("peer-pair", transportPreference === "ask" && "awaiting-route")}
+                              size="sm"
+                              disabled={app.busyAction === "pair"}
+                              onClick={() => pairOrChooseRoute(peer.id)}
+                            >
+                              {pairBusy ? <Icon className="spin" name="scan" size={14} /> : null}
+                              {pairBusy ? "配对中…" : "配对"}
+                            </Button>
+                          )}
+                        </>
+                      )}
+                    </span>
+                  </div>
+                </Fragment>
               );
             })}
           </div>
@@ -252,7 +263,7 @@ export function RadarView({ app }: { app: NeloaState }) {
             <p className="dock-guidance-copy">
               {peers.length === 0
                 ? "等待其他设备打开 Neloa"
-                : trustedPeersOnline > 0
+                : paired.length > 0
                   ? "点按上方已配对的设备即可开始"
                   : "新设备需要先选择连接方式，再核对六位数字完成配对"}
               {app.shell === "desktop" && "；也可以先把文件拖进窗口"}

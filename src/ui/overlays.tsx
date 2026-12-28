@@ -116,7 +116,7 @@ export function FileOfferSheet({ app }: { app: NeloaState }) {
           {offer.resumable && <p>断线后最多保留 30 分钟的临时数据。重新发送时会核对后续传。</p>}
           {other > 0 && (
             <p className="offer-queue-status" role="status">
-              另有 {other} 个文件请求等待处理
+              <span className="offer-count">1 / {other + 1}</span> 另有 {other} 个文件请求等待处理
             </p>
           )}
         </div>
@@ -255,7 +255,22 @@ export function TransferTray({ app }: { app: NeloaState }) {
                 <Icon name={transfer.direction === "sent" ? "sent" : "received"} size={15} />
               </span>
               <div className="row-body">
-                <strong className="truncate" title={transfer.name}>{transfer.name}</strong>
+                {shell === "desktop" ? (
+                  <button
+                    type="button"
+                    className="transfer-link truncate"
+                    title={transfer.name}
+                    aria-label={`查看与 ${transfer.peerName} 的传输：${transfer.name}`}
+                    onClick={() => {
+                      app.setSelectedPeerId(transfer.peerId);
+                      app.setView("radar");
+                    }}
+                  >
+                    {transfer.name}
+                  </button>
+                ) : (
+                  <strong className="truncate" title={transfer.name}>{transfer.name}</strong>
+                )}
                 <span className="truncate" title={subtitle}>
                   {subtitle}
                 </span>

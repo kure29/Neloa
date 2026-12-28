@@ -2214,3 +2214,50 @@ small.tone-warn {
   overflow-wrap: anywhere;
   white-space: normal;
 }
+
+.icon-btn.refreshing svg {
+  animation: spin 500ms linear infinite;
+}
+
+.row-body code {
+  overflow-wrap: anywhere;
+}
+
+.record-direction.failed,
+.record-direction.rejected {
+  color: var(--danger);
+  background: var(--danger-soft);
+}
+
+.record-direction.cancelled {
+  color: var(--warn);
+  background: var(--warn-soft);
+}
+
+.transfer,
+.detail-transfers,
+.drow-sub,
+.offer-count {
+  font-variant-numeric: tabular-nums;
+}
+
+.offer-count {
+  display: inline-block;
+  margin-right: var(--s1);
+  padding: 0 var(--s2);
+  border-radius: var(--r-control);
+  background: var(--warn-soft);
+}
+
+.sas-code span + span {
+  position: relative;
+}
+
+.sas-code span + span::before {
+  content: "";
+  position: absolute;
+  left: calc(var(--s5) / -2);
+  top: 20%;
+  height: 60%;
+  border-left: 1px solid var(--line-strong);
+}

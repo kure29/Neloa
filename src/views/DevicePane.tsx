@@ -15,7 +15,7 @@ import type { NeloaState } from "../lib/useNeloa";
 import type { FileTransferProgress, PeerDevice, TransferRecord, TrustedDevice } from "../types";
 import { AliasEditorSheet } from "../ui/AliasEditorSheet";
 import { Icon } from "../ui/icons";
-import { Badge, Button, DeviceAvatar, IconButton, cx } from "../ui/kit";
+import { Badge, Button, DeviceAvatar, DiscoveryRefresh, IconButton, cx } from "../ui/kit";
 import { LanSpeedButton, TRANSPORT_LABELS, TransportSelect } from "../ui/transport";
 
 const detailSelectId = (peerId: string) => `transport-detail-${peerId}`;
@@ -60,7 +60,7 @@ export function DeviceList({ app }: { app: NeloaState }) {
     const subtitle = !compatible
       ? "版本不兼容"
       : transfer
-        ? transfer.stage === "queued" || transfer.stage === "connecting"
+        ? transfer.stage !== "transferring"
           ? transferStageLabel(transfer)
           : `${transfer.direction === "sent" ? "正在发送" : "正在接收"} ${transferPercent(transfer)}%`
         : trusted
@@ -91,6 +91,9 @@ export function DeviceList({ app }: { app: NeloaState }) {
             <span className={cx("drow-sub truncate", !compatible && "warn")} title={subtitle}>
               {subtitle}
             </span>
+            {compatible && transfer?.stage === "transferring" && (
+              <progress className="peer-progress" aria-hidden="true" value={transferPercent(transfer)} max={100} />
+            )}
           </span>
         </button>
         {!trusted && compatible && !selected && (
@@ -137,7 +140,13 @@ export function DeviceList({ app }: { app: NeloaState }) {
   return (
     <section className="sidebar-devices" aria-labelledby="devices-title">
       <header className="sidebar-devices-head">
-        <h2 id="devices-title">设备</h2>
+        <h2 id="devices-title">
+          {app.view === "radar" ? "设备" : (
+            <button className="row-action" title="返回设备页" onClick={() => app.setView("radar")}>
+              设备
+            </button>
+          )}
+        </h2>
         <span
           className={cx("discovery-state", `tone-${discoveryTone}`, discoveryLive && "live")}
           aria-hidden="true"
@@ -145,12 +154,7 @@ export function DeviceList({ app }: { app: NeloaState }) {
           <span className="discovery-state-dot" />
           {discoveryLabel}
         </span>
-        <IconButton
-          className="sidebar-refresh"
-          icon="scan"
-          label="重新查找设备"
-          onClick={() => void app.refreshDiscovery(true)}
-        />
+        <DiscoveryRefresh className="sidebar-refresh" refresh={app.refreshDiscovery} />
       </header>
 
       <div className="sidebar-scroll">
@@ -159,24 +163,27 @@ export function DeviceList({ app }: { app: NeloaState }) {
             {app.discovery.error
               ? "设备发现暂不可用"
               : "还没有发现其他设备。请在另一台设备上打开 Neloa。"}
+            {app.view !== "radar" && (
+              <button className="row-action" onClick={() => app.setView("radar")}>返回设备页</button>
+            )}
           </p>
         ) : (
           <>
             {trustedPeers.length > 0 && (
               <>
-                <h3 className="sidebar-group">已配对</h3>
+                <h3 className="sidebar-group">已配对 {trustedPeers.length}</h3>
                 <ul className="sidebar-rows">{trustedPeers.map(renderRow)}</ul>
               </>
             )}
             {newPeers.length > 0 && (
               <>
-                <h3 className="sidebar-group">附近的新设备</h3>
+                <h3 className="sidebar-group">附近的新设备 {newPeers.length}</h3>
                 <ul className="sidebar-rows">{newPeers.map(renderRow)}</ul>
               </>
             )}
             {offlineTrusted.length > 0 && (
               <>
-                <h3 className="sidebar-group">离线</h3>
+                <h3 className="sidebar-group">离线 {offlineTrusted.length}</h3>
                 <ul className="sidebar-rows">{offlineTrusted.map(renderOfflineRow)}</ul>
               </>
             )}
@@ -511,7 +518,7 @@ function RecentRecords({
 
             return (
               <li className="record" key={record.id}>
-                <span className={cx("record-direction", record.direction)}>
+                <span className={cx("record-direction", record.direction, record.status)}>
                   <Icon name={record.direction === "sent" ? "sent" : "received"} />
                 </span>
                 <div className="record-body">
@@ -557,7 +564,7 @@ function DropTarget({ app, routeMissing }: { app: NeloaState; routeMissing: bool
         disabled={busy}
         onClick={() => void app.pickFiles()}
       >
-        <span className="drop-target-icon" aria-hidden="true"><Icon name="download" size={20} /></span>
+        <span className="drop-target-icon" aria-hidden="true"><Icon name="upload" size={20} /></span>
         <span className="drop-target-copy">
           <strong>拖入文件或文件夹，或点击选择文件</strong>
           <span>{routeMissing ? "发送前请先在右上角选择连接方式" : "文件会先进入待发送列表，确认后再发送"}</span>
@@ -612,6 +619,12 @@ function SendQueue({
           <Icon name="lock" size={13} />
           共 {app.selectedFiles.length} 个文件，{formatBytes(total)}；{footnote}
         </span>
+        {!canSend && (
+          <Button variant="ghost" size="sm" disabled={busy} onClick={() => void app.pickFiles()}>
+            <Icon name="plus" size={14} />
+            添加
+          </Button>
+        )}
         <Button variant="ghost" size="sm" disabled={busy} onClick={app.clearSelectedFiles}>
           清空
         </Button>

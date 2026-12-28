@@ -110,6 +110,15 @@ export function SettingsView({ app }: { app: NeloaState }) {
   const { security, clipboard, relay, diagnostics, lastClipboardEvent } = app;
   const [deviceName, setDeviceName] = useState(app.local?.name ?? "");
   const [deviceNameError, setDeviceNameError] = useState("");
+  const fingerprint = security.network.identityFingerprint;
+  const copyFingerprint = async () => {
+    try {
+      await navigator.clipboard.writeText(fingerprint);
+      app.showToast("已复制本机身份指纹", "ok");
+    } catch {
+      app.showToast("无法访问剪贴板，请选中指纹手动复制", "warn");
+    }
+  };
   const [deviceNameSaved, setDeviceNameSaved] = useState(false);
   const [relayEnabled, setRelayEnabled] = useState(relay.enabled);
   const [relayUrl, setRelayUrl] = useState(relay.url);
@@ -317,6 +326,17 @@ export function SettingsView({ app }: { app: NeloaState }) {
             )}
           </div>
         </form>
+        <Row title="本机身份指纹" description={<code className="selectable">{fingerprint}</code>}>
+          <Button
+            size="sm"
+            variant="ghost"
+            disabled={!fingerprint || fingerprint === "读取中…"}
+            onClick={() => void copyFingerprint()}
+          >
+            <Icon name="copy" size={14} />
+            复制
+          </Button>
+        </Row>
 
         <div className="row theme-row">
           <div className="row-body">
