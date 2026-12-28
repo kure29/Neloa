@@ -24,8 +24,9 @@ jobs:
           - { target: linux, os: ubuntu-latest }
           - { target: android, os: ubuntu-latest }
           - { target: windows, os: windows-latest }
-          - { target: macos, os: macos-latest }
-          - { target: ios, os: macos-latest }
+          # Avoid ARM64 runner capacity cancellations. apple.sh cross-compiles the target slices.
+          - { target: macos, os: macos-26-intel }
+          - { target: ios, os: macos-26-intel }
     runs-on: ${{ matrix.os }}
     timeout-minutes: 45
     defaults:
