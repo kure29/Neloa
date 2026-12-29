@@ -22,9 +22,12 @@ export function formatBytes(size: number): string {
   return `${value >= 10 ? value.toFixed(1) : value.toFixed(2)} ${unit}`;
 }
 
+export function createTimeFormatter() {
+  return new Intl.DateTimeFormat("zh-CN", { hour: "2-digit", minute: "2-digit" }).format;
+}
+
 export function formatTime(timestamp: number): string {
-  return new Intl.DateTimeFormat("zh-CN", { hour: "2-digit", minute: "2-digit" })
-    .format(new Date(timestamp));
+  return createTimeFormatter()(timestamp);
 }
 
 export function peerIsCompatible(peer: PeerDevice): boolean {

@@ -1,6 +1,6 @@
 import type { NeloaState } from "../lib/useNeloa";
 import { Icon } from "../ui/icons";
-import { DiscoveryRefresh, StatusDot, cx } from "../ui/kit";
+import { DiscoveryRefresh, StatusDot, TransferCount, cx } from "../ui/kit";
 import { Overlays } from "../ui/overlays";
 import { CurrentView, TABS } from "../views";
 
@@ -19,8 +19,6 @@ export function MobileShell({ app }: { app: NeloaState }) {
       : app.relay.connected
         ? "可被附近设备发现 · 中继已连接"
         : "可被附近设备发现";
-
-  const activeTransfers = app.transfers.length;
 
   return (
     <div className={cx("app", "shell-mobile", `platform-${app.platform}`)}>
@@ -61,11 +59,7 @@ export function MobileShell({ app }: { app: NeloaState }) {
           >
             <span className="tabbar-icon">
               <Icon name={tab.icon} size={21} />
-              {tab.id === "history" && activeTransfers > 0 && (
-                <span className="tabbar-badge" aria-label={`${activeTransfers} 个传输进行中`}>
-                  {activeTransfers > 99 ? "99+" : activeTransfers}
-                </span>
-              )}
+              {tab.id === "history" && <TransferCount store={app.transferStore} />}
             </span>
             <span>{tab.short}</span>
           </button>

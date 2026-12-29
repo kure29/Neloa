@@ -47,7 +47,6 @@ import type {
   DiagnosticsSnapshot,
   DiscoverySnapshot,
   FileOffer,
-  FileTransferProgress,
   RelaySnapshot,
   SecuritySnapshot,
   SelectedFile,
@@ -61,6 +60,7 @@ import {
   prependTransferRecord,
   saveTransferHistory,
 } from "./historyStorage";
+import { createTransferStore } from "./transferStore";
 import { resolvePrimaryAction } from "./primaryAction";
 import {
   applyThemePreference,
@@ -133,7 +133,7 @@ export function useNeloa() {
   const [fileDrop, setFileDrop] = useState({ active: false, count: 0 });
   const [pairing, setPairing] = useState<Awaited<ReturnType<typeof beginPairing>> | null>(null);
   const [fileOffers, setFileOffers] = useState<FileOffer[]>([]);
-  const [fileTransfers, setFileTransfers] = useState<Record<string, FileTransferProgress>>({});
+  const [transferStore] = useState(createTransferStore);
   const [busyAction, setBusyAction] = useState<BusyAction>(null);
   const [toast, setToast] = useState("");
   const [toastTone, setToastTone] = useState<ToastTone>("neutral");
@@ -413,17 +413,11 @@ export function useNeloa() {
         if (!disposed && !decideBatchItem(offer)) setFileOffers((current) => [...current, offer]);
       }),
       onFileTransferProgress((progress) => {
-        if (!disposed) {
-          setFileTransfers((current) => ({ ...current, [progress.transferId]: progress }));
-        }
+        if (!disposed) transferStore.update(progress);
       }),
       onFileTransferResult((result) => {
         if (disposed) return;
-        setFileTransfers((current) => {
-          const next = { ...current };
-          delete next[result.transferId];
-          return next;
-        });
+        transferStore.finish(result.transferId);
         setFileOffers((current) => current.filter((offer) => offer.transferId !== result.transferId));
         setHistory((current) => prependTransferRecord(current, fileTransferRecord(result)));
         showToast(
@@ -440,10 +434,11 @@ export function useNeloa() {
 
     return () => {
       disposed = true;
+      transferStore.cancelFrame();
       cleanups.forEach((stop) => stop());
       window.clearTimeout(toastTimer.current);
     };
-  }, [refreshDiscovery, refreshSecurity, showToast, decideBatchItem]);
+  }, [refreshDiscovery, refreshSecurity, showToast, decideBatchItem, transferStore]);
 
   useEffect(() => {
     if (view === "settings") void refreshDiagnostics();
@@ -893,9 +888,7 @@ export function useNeloa() {
     submitPairing,
     fileOffers,
     submitFileOffer,
-    transfers: Object.values(fileTransfers).sort(
-      (a, b) => Number(a.stage === "queued") - Number(b.stage === "queued"),
-    ),
+    transferStore,
     cancelTransfer,
     pauseTransfer,
     history,
