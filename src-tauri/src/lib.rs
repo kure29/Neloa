@@ -32,7 +32,7 @@ use tauri::{Emitter, Manager, WebviewWindow};
 use tauri_plugin_fs::FilePath;
 use uuid::Uuid;
 
-#[cfg(all(not(flutter), any(target_os = "android", test)))]
+#[cfg(any(target_os = "android", test))]
 mod android_source;
 mod bluetooth;
 mod clipboard;
@@ -1247,6 +1247,10 @@ fn safe_selected_file_name(file_path: &FilePath) -> String {
                 percent_decode_str(encoded).decode_utf8_lossy().into_owned()
             }),
     };
+    clean_selected_name(&candidate)
+}
+
+fn clean_selected_name(candidate: &str) -> String {
     let leaf = candidate
         .rsplit(['/', '\\', ':'])
         .find(|part| !part.trim().is_empty())
@@ -1276,6 +1280,11 @@ fn local_file_path(file_path: FilePath) -> Result<PathBuf, String> {
 fn inspect_selected_file(app: &tauri::AppHandle, path: &str) -> Result<SelectedFile, String> {
     let file_path: FilePath = path.parse().expect("FilePath parsing is infallible");
     let name = safe_selected_file_name(&file_path);
+
+    #[cfg(all(flutter, target_os = "android"))]
+    if matches!(&file_path, FilePath::Url(url) if url.scheme() == "content") {
+        return android::inspect(path);
+    }
 
     #[cfg(all(not(flutter), target_os = "android"))]
     if matches!(&file_path, FilePath::Url(url) if url.scheme() == "content") {
@@ -1321,9 +1330,17 @@ fn prepare_transfer_source(
     let file_path: FilePath = path.parse().expect("FilePath parsing is infallible");
     let name = safe_selected_file_name(&file_path);
 
-    #[cfg(all(not(flutter), target_os = "android"))]
+    #[cfg(target_os = "android")]
     if matches!(&file_path, FilePath::Url(url) if url.scheme() == "content") {
+        #[cfg(flutter)]
+        let (name, asset, cache) = (
+            android::inspect(path)?.name,
+            android::open(path)?,
+            app.cache.clone(),
+        );
+        #[cfg(not(flutter))]
         let asset = android_source::open(app, path)?;
+        #[cfg(not(flutter))]
         let cache = app
             .path()
             .app_cache_dir()

@@ -5,6 +5,7 @@ import 'dart:math';
 
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter/services.dart';
+import 'package:flutter/foundation.dart' show listEquals, mapEquals;
 import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart'
     show ExternalLibrary;
 import 'package:path_provider/path_provider.dart';
@@ -98,17 +99,61 @@ class _Consent {
 }
 
 class Session extends ChangeNotifier {
-  Session({Request? request}) : _request = request ?? _native;
+  Session({Request? request, MethodChannel? transferChannel})
+    : _request = request ?? _native,
+      _android =
+          transferChannel ??
+          (Platform.isAndroid
+              ? const MethodChannel('com.kure29.neloa/transfer')
+              : null);
+
+  final MethodChannel? _android;
+  bool _serviceActive = false;
+
+  Future<void> pickDocuments() async {
+    final paths = await _android!.invokeListMethod<String>('pick');
+    if (!_closed && paths != null) await addPaths(paths);
+  }
+
+  // Keep a single service through preparation and concurrent transfers.
+  // Failures (e.g. a background start restriction) must not abort the send.
+  void _syncService() {
+    final channel = _android;
+    if (channel == null) return;
+    final active =
+        !_closed &&
+        ((busy && inspecting.value == null) ||
+            progress.values.any((row) => row.value['stage'] != 'paused'));
+    if (active == _serviceActive) return;
+    _serviceActive = active;
+    unawaited(
+      run(() async {
+        try {
+          await channel.invokeMethod<void>('active', active);
+        } on PlatformException catch (e) {
+          toast(e.message ?? '后台传输受限，请保持应用在前台');
+        }
+      }),
+    );
+  }
+
   final Request _request;
   Future<dynamic> call(String op, [Data args = const {}]) => _request(op, args);
   final messages = StreamController<String>.broadcast();
-  final progress = ValueNotifier<Map<String, Data>>({});
+  final progress = <String, ValueNotifier<Data>>{};
+  final taskOrder = ValueNotifier<List<ValueNotifier<Data>>>([]);
+  final inspecting = ValueNotifier<(int, int)?>(null);
   final activeCount = ValueNotifier(0);
   final peerStages = ValueNotifier<Map<String, String>>({});
   final decisions = ValueNotifier<List<Data>>([]);
   final history = ValueNotifier<List<Data>>([]);
   final theme = ValueNotifier(ThemeMode.system);
   final files = <Data>[];
+  // Android document grants are temporary. Keep the URI out of persisted
+  // history but allow a failed transfer to be retried during this session.
+  final _documentSources = <String, String>{};
+  String? retryPath(Data item) =>
+      item['path'] ?? _documentSources[item['transferId']];
   final prefs = SharedPreferencesAsync();
   StreamSubscription<String>? _events;
   Data local = {},
@@ -176,6 +221,7 @@ class Session extends ChangeNotifier {
       apply(
         await call('init', {
           'data': Platform.isWindows ? coreDirectory(dir.path) : dir.path,
+          if (Platform.isAndroid) 'cache': (await getTemporaryDirectory()).path,
           'downloads': (docs ?? await getApplicationDocumentsDirectory()).path,
         }),
       );
@@ -222,11 +268,13 @@ class Session extends ChangeNotifier {
     switch (type) {
       case 'file-transfer-progress':
         final id = data['transferId'] as String;
-        _pending[id] = data;
-        if (progress.value[id]?['stage'] != data['stage']) {
-          _publish();
+        final row = progress[id];
+        if (row == null || row.value['stage'] != data['stage']) {
+          _pending.remove(id);
+          (progress[id] ??= ValueNotifier<Data>(data)).value = data;
           _updateActivity();
         } else {
+          _pending[id] = data;
           _frame ??= WidgetsBinding.instance.scheduleFrameCallback((_) {
             _frame = null;
             _publish();
@@ -236,7 +284,8 @@ class Session extends ChangeNotifier {
       case 'file-transfer-result':
         final id = data['transferId'] as String;
         _pending.remove(id);
-        progress.value = {...progress.value}..remove(id);
+        progress.remove(id)?.dispose();
+        if (data['status'] == 'completed') _documentSources.remove(id);
         _updateActivity();
         dismiss(id);
         saveHistory(
@@ -287,20 +336,28 @@ class Session extends ChangeNotifier {
   // Byte counters update the transfers page only. The device list and
   // navigation badge need updates only when tasks start, change stage or end.
   void _updateActivity() {
-    activeCount.value = progress.value.length;
+    _syncService();
+    activeCount.value = progress.length;
+    final running = <ValueNotifier<Data>>[], queued = <ValueNotifier<Data>>[];
     final activity = <String, String>{};
-    for (final t in progress.value.values) {
+    for (final row in progress.values) {
+      final t = row.value;
+      (t['stage'] == 'queued' ? queued : running).add(row);
       final id = t['peerId'] as String;
       if (activity[id] == null || activity[id] == 'queued') {
         activity[id] = t['stage'];
       }
     }
-    peerStages.value = activity;
+    running.addAll(queued);
+    if (!listEquals(taskOrder.value, running)) taskOrder.value = running;
+    if (!mapEquals(peerStages.value, activity)) peerStages.value = activity;
   }
 
   void _publish() {
     if (_pending.isEmpty) return;
-    progress.value = {...progress.value, ..._pending};
+    for (final entry in _pending.entries) {
+      progress[entry.key]?.value = entry.value;
+    }
     _pending.clear();
   }
 
@@ -354,6 +411,7 @@ class Session extends ChangeNotifier {
   }
 
   void dismiss(String id) {
+    if (decisions.value.isEmpty) return;
     decisions.value = decisions.value
         .where((d) => (d['sessionId'] ?? d['transferId']) != id)
         .toList();
@@ -380,29 +438,73 @@ class Session extends ChangeNotifier {
   }
 
   void saveHistory(List<Data> rows) {
+    if (_documentSources.isNotEmpty) {
+      // A send can return its id before the first progress event arrives.
+      // Only forget entries that have actually left the history.
+      final retained = rows.map((row) => row['transferId']).toSet();
+      for (final row in history.value) {
+        final id = row['transferId'];
+        if (!retained.contains(id)) _documentSources.remove(id);
+      }
+    }
     history.value = rows;
     _saving = _saving
-        .then((_) => prefs.setString('history', jsonEncode(rows)))
+        .then((_) async {
+          // A newer snapshot can supersede a write that has not started yet.
+          if (identical(history.value, rows)) {
+            await prefs.setString('history', jsonEncode(rows));
+          }
+        })
         .catchError((Object e) {
           toast('记录保存失败：$e');
         });
   }
 
   Future<void> addPaths(Iterable<String> paths) async {
-    for (final path in paths) {
-      if (files.length >= 20) {
-        toast('每次最多选择 20 项');
-        break;
-      }
-      if (files.any((f) => f['path'] == path)) continue;
-      final file = await call('inspect', {'path': path});
-      if (!_closed &&
-          files.length < 20 &&
-          !files.any((f) => f['path'] == path)) {
-        files.add(file);
+    if (busy) throw '正在准备文件，请稍后再试';
+    final seen = files.map((f) => f['path'] as String).toSet();
+    final remaining = 20 - files.length;
+    final batch = paths.where(seen.add).take(remaining + 1).toList();
+    if (batch.length > remaining) {
+      batch.removeLast();
+      toast('每次最多选择 20 项');
+    }
+    if (batch.isEmpty) return;
+    busy = true;
+    inspecting.value = (0, batch.length);
+    notifyListeners();
+    final start = files.length;
+    final results = List<Data?>.filled(batch.length, null);
+    int next = 0, done = 0, failed = 0;
+    Object? firstError;
+    Future<void> worker() async {
+      while (!_closed && next < batch.length) {
+        final index = next++;
+        try {
+          results[index] =
+              await call('inspect', {'path': batch[index]}) as Data;
+        } catch (e) {
+          failed++;
+          firstError ??= e;
+        }
+        if (_closed) return;
+        // Show completed items immediately, preserving manifest order even
+        // when a slow folder finishes after subsequent files.
+        files.replaceRange(start, files.length, results.whereType<Data>());
+        inspecting.value = (++done, batch.length);
       }
     }
-    if (!_closed) notifyListeners();
+
+    try {
+      await Future.wait(List.generate(min(3, batch.length), (_) => worker()));
+      if (failed > 0) toast('有 $failed 项无法添加：$firstError');
+    } finally {
+      busy = false;
+      if (!_closed) {
+        inspecting.value = null;
+        notifyListeners();
+      }
+    }
   }
 
   Future<void> send(String peerId, {Data? retry}) async {
@@ -412,12 +514,16 @@ class Session extends ChangeNotifier {
       throw '请先选择连接方式';
     }
     busy = true;
+    _syncService();
     notifyListeners();
     try {
       final items = retry == null
           ? [...files]
           : [
-              await call('inspect', {'path': retry['path']}) as Data,
+              await call('inspect', {
+                    'path': retryPath(retry) ?? (throw '请重新选择文件'),
+                  })
+                  as Data,
             ];
       final random = Random.secure();
       final batchId = List.generate(
@@ -425,10 +531,16 @@ class Session extends ChangeNotifier {
         (_) => random.nextInt(256).toRadixString(16).padLeft(2, '0'),
       ).join();
       final batch =
-          items.length > 1 && items.every((f) => f['folder'] == false);
+          items.length > 1 &&
+          items.every(
+            (f) =>
+                f['folder'] == false &&
+                !(f['size'] == 0 &&
+                    (f['path'] as String).startsWith('content://')),
+          );
       for (final (index, f) in items.indexed) {
         try {
-          await call('send', {
+          final id = await call('send', {
             'peerId': peerId,
             'path': f['path'],
             'folder': f['folder'],
@@ -442,6 +554,14 @@ class Session extends ChangeNotifier {
                 ],
               },
           });
+          if (id is String && (f['path'] as String).startsWith('content://')) {
+            final finished = history.value
+                .where((r) => r['transferId'] == id)
+                .firstOrNull;
+            if (finished?['status'] != 'completed') {
+              _documentSources[id] = f['path'];
+            }
+          }
           if (retry == null) files.remove(f);
         } catch (e) {
           toast(e);
@@ -449,6 +569,7 @@ class Session extends ChangeNotifier {
       }
     } finally {
       busy = false;
+      _syncService();
       if (!_closed) notifyListeners();
     }
   }
@@ -456,6 +577,7 @@ class Session extends ChangeNotifier {
   @override
   void dispose() {
     _closed = true;
+    _syncService();
     if (_frame != null) {
       WidgetsBinding.instance.cancelFrameCallbackWithId(_frame!);
     }
@@ -472,7 +594,11 @@ class Session extends ChangeNotifier {
       );
     }
     messages.close();
-    progress.dispose();
+    for (final row in progress.values) {
+      row.dispose();
+    }
+    taskOrder.dispose();
+    inspecting.dispose();
     activeCount.dispose();
     peerStages.dispose();
     history.dispose();

@@ -145,6 +145,7 @@ class Settings extends StatelessWidget {
   Widget build(BuildContext context) {
     final fp = s.network['identityFingerprint'] as String? ?? '';
     return ListView(
+      key: const PageStorageKey('settings'),
       padding: const EdgeInsets.only(bottom: 36),
       children: [
         Card(

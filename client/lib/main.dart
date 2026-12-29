@@ -1,6 +1,8 @@
 import 'dart:async';
 import 'package:material_ui/material_ui.dart';
 import 'package:desktop_drop/desktop_drop.dart';
+import 'package:flutter/rendering.dart' show RenderMetaData;
+import 'package:flutter/gestures.dart' show HitTestResult;
 import 'session.dart';
 import 'devices.dart';
 import 'decisions.dart';
@@ -128,6 +130,74 @@ class Home extends StatefulWidget {
 class _HomeState extends State<Home> {
   int tab = 0;
   bool dragging = false;
+  String? hover;
+  final selection = DeviceSelection();
+  final filter = HistoryFilter();
+  late final transfers = Transfers(widget.s, () => go(0));
+
+  String? target(Offset position) {
+    if (tab != 0) return null;
+    final hit = HitTestResult();
+    WidgetsBinding.instance.hitTestInView(
+      hit,
+      position,
+      View.of(context).viewId,
+    );
+    for (final entry in hit.path) {
+      if (entry.target case RenderMetaData(metaData: DeviceDropZone zone)) {
+        return zone.id;
+      }
+    }
+    return null;
+  }
+
+  bool get canDrop =>
+      ModalRoute.isCurrentOf(context) == true &&
+      widget.s.decisions.value.isEmpty &&
+      !widget.s.busy;
+
+  void drag(DropEventDetails details) {
+    if (!canDrop) return;
+    final id = target(details.globalPosition);
+    if (dragging && id == hover) return;
+    setState(() {
+      dragging = true;
+      hover = id;
+    });
+  }
+
+  void leave() {
+    if (!dragging) return;
+    setState(() {
+      dragging = false;
+      hover = null;
+    });
+  }
+
+  Future<void> drop(DropDoneDetails details) async {
+    leave();
+    if (!canDrop || details.files.isEmpty) return;
+    final s = widget.s;
+    final id = target(details.globalPosition);
+    if (id != null && selection.id != id && s.files.isNotEmpty) {
+      final peer = s.peer(id);
+      if (peer == null ||
+          !await confirm(
+            context,
+            '切换到 ${s.name(peer)}？',
+            '待发送列表已有 ${s.files.length} 项。切换后将与拖入的文件一起待发送。',
+          )) {
+        return;
+      }
+      if (!mounted || !canDrop || s.peer(id) == null) return;
+    }
+    setState(() {
+      tab = 0;
+      if (id != null) selection.select(id);
+    });
+    await s.addPaths(details.files.map((f) => f.path));
+  }
+
   final pages = ['设备', '传输', '记录', '设置'];
   final icons = [
     Icons.devices_rounded,
@@ -168,9 +238,9 @@ class _HomeState extends State<Home> {
           );
         }
         final page = switch (tab) {
-          0 => Devices(s, () => go(1)),
-          1 => Transfers(s, () => go(0)),
-          2 => Records(s, () => go(0)),
+          0 => Devices(s, () => go(1), selection, hover: hover),
+          1 => transfers,
+          2 => Records(s, () => go(0), filter),
           _ => Settings(s),
         };
         final body = Scaffold(
@@ -278,28 +348,30 @@ class _HomeState extends State<Home> {
             : body;
         if (!desktop) return shell;
         return DropTarget(
-          onDragEntered: (_) => setState(() => dragging = true),
-          onDragExited: (_) => setState(() => dragging = false),
-          onDragDone: (details) {
-            setState(() {
-              dragging = false;
-              tab = 0;
-            });
-            s.run(() => s.addPaths(details.files.map((f) => f.path)));
-          },
+          onDragEntered: drag,
+          onDragUpdated: drag,
+          onDragExited: (_) => leave(),
+          onDragDone: (details) => s.run(() => drop(details)),
           child: Stack(
             children: [
               shell,
               if (dragging)
-                Positioned.fill(
+                Positioned(
+                  bottom: 20,
+                  left: 12,
+                  right: 12,
                   child: IgnorePointer(
-                    child: ColoredBox(
-                      color: color.primaryContainer.withValues(alpha: .94),
-                      child: const Center(
-                        child: Card(
-                          child: Padding(
-                            padding: EdgeInsets.all(32),
-                            child: Text('松开以添加到待发送列表'),
+                    child: Center(
+                      child: Card(
+                        color: color.primaryContainer,
+                        child: Padding(
+                          padding: const EdgeInsets.all(16),
+                          child: Text(
+                            hover == null || s.peer(hover!) == null
+                                ? '松开以添加到待发送列表'
+                                : '松开以选择 ${s.name(s.peer(hover!)!)}，确认后发送',
+                            maxLines: 2,
+                            overflow: TextOverflow.ellipsis,
                           ),
                         ),
                       ),

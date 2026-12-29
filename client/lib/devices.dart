@@ -1,3 +1,4 @@
+import 'dart:io';
 import 'package:file_selector/file_selector.dart';
 import 'package:material_ui/material_ui.dart';
 import 'session.dart';
@@ -8,8 +9,26 @@ IconData platformIcon(String platform) => switch (platform) {
   _ => Icons.laptop_mac_rounded,
 };
 
+class DeviceSelection {
+  String? id;
+  String route = 'ask';
+
+  void select(String? peerId) {
+    if (id == peerId) return;
+    id = peerId;
+    route = 'ask';
+  }
+}
+
+class DeviceDropZone {
+  const DeviceDropZone(this.id);
+  final String id;
+}
+
 class Devices extends StatefulWidget {
-  const Devices(this.s, this.onSend, {super.key});
+  const Devices(this.s, this.onSend, this.selection, {this.hover, super.key});
+  final DeviceSelection selection;
+  final String? hover;
   final Session s;
   final VoidCallback onSend;
   @override
@@ -17,57 +36,64 @@ class Devices extends StatefulWidget {
 }
 
 class _DevicesState extends State<Devices> {
-  String? selected;
-  String route = 'ask';
+  DeviceSelection get selection => widget.selection;
   bool pairing = false;
 
   Widget row(Data d) {
     final s = widget.s, id = d['id'] as String;
-    final active = selected == id;
+    final active = selection.id == id;
+    final hovering = widget.hover == id;
     final trusted = s.trust(id) != null;
     final color = Theme.of(context).colorScheme;
-    return ListTile(
-      selected: active,
-      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
-      selectedTileColor: color.primaryContainer.withValues(alpha: .56),
-      leading: CircleAvatar(
-        backgroundColor: color.surfaceContainerHighest,
-        child: Icon(platformIcon(d['platform'])),
+    return MetaData(
+      metaData: DeviceDropZone(id),
+      behavior: HitTestBehavior.opaque,
+      child: ListTile(
+        selected: hovering || (active && widget.hover == null),
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
+        selectedTileColor: color.primaryContainer.withValues(alpha: .56),
+        leading: CircleAvatar(
+          backgroundColor: color.surfaceContainerHighest,
+          child: Icon(platformIcon(d['platform'])),
+        ),
+        title: Text(s.name(d), maxLines: 1, overflow: TextOverflow.ellipsis),
+        subtitle: ValueListenableBuilder(
+          valueListenable: s.peerStages,
+          builder: (_, tasks, _) {
+            final stage = tasks[id];
+            return Text(
+              stage == null
+                  ? '${d['platform']}  ·  ${trusted ? '已配对' : '新设备'}'
+                  : stages[stage] ?? stage,
+            );
+          },
+        ),
+        trailing: Icon(
+          hovering
+              ? Icons.file_download_outlined
+              : active
+              ? Icons.check_circle_rounded
+              : Icons.chevron_right_rounded,
+        ),
+        onTap: () => setState(() => selection.select(active ? null : id)),
       ),
-      title: Text(s.name(d), maxLines: 1, overflow: TextOverflow.ellipsis),
-      subtitle: ValueListenableBuilder(
-        valueListenable: s.peerStages,
-        builder: (_, tasks, _) {
-          final stage = tasks[id];
-          return Text(
-            stage == null
-                ? '${d['platform']}  ·  ${trusted ? '已配对' : '新设备'}'
-                : stages[stage] ?? stage,
-          );
-        },
-      ),
-      trailing: Icon(
-        active ? Icons.check_circle_rounded : Icons.chevron_right_rounded,
-      ),
-      onTap: () => setState(() {
-        selected = active ? null : id;
-        route = 'ask';
-      }),
     );
   }
 
-  Widget peers() {
+  Widget peers({Widget? footer}) {
     final s = widget.s;
-    final known = s.peers.where((d) => s.trust(d['id']) != null);
-    final fresh = s.peers.where((d) => s.trust(d['id']) == null);
+    final ids = s.trusted.map((d) => d['id']).toSet();
+    final known = <Data>[], fresh = <Data>[];
+    for (final d in s.peers) {
+      (ids.contains(d['id']) ? known : fresh).add(d);
+    }
     return Card(
-      child: Padding(
-        padding: const EdgeInsets.all(10),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            if (s.peers.isEmpty)
-              Padding(
+      child: CustomScrollView(
+        key: const PageStorageKey('peers'),
+        slivers: [
+          if (s.peers.isEmpty)
+            SliverToBoxAdapter(
+              child: Padding(
                 padding: const EdgeInsets.symmetric(
                   vertical: 35,
                   horizontal: 12,
@@ -93,19 +119,35 @@ class _DevicesState extends State<Devices> {
                   ],
                 ),
               ),
-            for (final group in [('已配对', known), ('附近的新设备', fresh)])
-              if (group.$2.isNotEmpty) ...[
-                Padding(
-                  padding: const EdgeInsets.fromLTRB(12, 12, 12, 6),
+            ),
+          for (final group in [('已配对', known), ('附近的新设备', fresh)])
+            if (group.$2.isNotEmpty) ...[
+              SliverToBoxAdapter(
+                child: Padding(
+                  padding: const EdgeInsets.fromLTRB(22, 22, 22, 6),
                   child: Text(
                     '${group.$1}  ·  ${group.$2.length}',
                     style: Theme.of(context).textTheme.labelLarge,
                   ),
                 ),
-                ...group.$2.map(row),
-              ],
-          ],
-        ),
+              ),
+              SliverPadding(
+                padding: const EdgeInsets.symmetric(horizontal: 10),
+                sliver: SliverList.builder(
+                  itemCount: group.$2.length,
+                  itemBuilder: (_, index) => row(group.$2[index]),
+                ),
+              ),
+            ],
+          if (footer != null)
+            SliverToBoxAdapter(
+              child: Padding(
+                padding: const EdgeInsets.only(top: 14, bottom: 24),
+                child: footer,
+              ),
+            ),
+          const SliverToBoxAdapter(child: SizedBox(height: 10)),
+        ],
       ),
     );
   }
@@ -113,7 +155,7 @@ class _DevicesState extends State<Devices> {
   Widget detail(Data d) {
     final s = widget.s, id = d['id'] as String;
     final trusted = s.trust(id);
-    final chosen = trusted?['transportPreference'] ?? route;
+    final chosen = trusted?['transportPreference'] ?? selection.route;
     final enabled = <String, bool>{
       'lan': (d['addresses'] as List).isNotEmpty,
       'peerToPeer': d['peerToPeerAvailable'] == true,
@@ -167,7 +209,7 @@ class _DevicesState extends State<Devices> {
                     : (v) {
                         if (v == null) return;
                         if (trusted == null) {
-                          setState(() => route = v);
+                          setState(() => selection.route = v);
                         } else {
                           s.run(
                             () => s.change('route', {'peerId': id, 'route': v}),
@@ -215,7 +257,7 @@ class _DevicesState extends State<Devices> {
     );
   }
 
-  Widget queue(Data? d) {
+  Widget queue(Data? d, (int, int)? inspecting) {
     final s = widget.s;
     final color = Theme.of(context).colorScheme;
     final canSend =
@@ -245,6 +287,12 @@ class _DevicesState extends State<Devices> {
               ],
             ),
             const SizedBox(height: 12),
+            if (inspecting != null) ...[
+              Text('正在读取文件信息  ${inspecting.$1} / ${inspecting.$2}'),
+              const SizedBox(height: 6),
+              LinearProgressIndicator(value: inspecting.$1 / inspecting.$2),
+              const SizedBox(height: 12),
+            ],
             Material(
               color: color.primary.withValues(alpha: .06),
               borderRadius: BorderRadius.circular(14),
@@ -253,8 +301,11 @@ class _DevicesState extends State<Devices> {
                 onTap: s.busy
                     ? null
                     : () => s.run(
-                        () async =>
-                            s.addPaths((await openFiles()).map((f) => f.path)),
+                        Platform.isAndroid
+                            ? s.pickDocuments
+                            : () async => s.addPaths(
+                                (await openFiles()).map((f) => f.path),
+                              ),
                       ),
                 child: Padding(
                   padding: const EdgeInsets.all(22),
@@ -299,7 +350,13 @@ class _DevicesState extends State<Devices> {
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
                 ),
-                subtitle: Text(bytes(file['size'])),
+                subtitle: Text(
+                  Platform.isAndroid &&
+                          file['size'] == 0 &&
+                          (file['path'] as String).startsWith('content://')
+                      ? '发送时确认大小'
+                      : bytes(file['size']),
+                ),
                 trailing: IconButton(
                   tooltip: '移除',
                   onPressed: s.busy
@@ -334,7 +391,7 @@ class _DevicesState extends State<Devices> {
   @override
   Widget build(BuildContext context) {
     final s = widget.s;
-    final d = selected == null ? null : s.peer(selected!);
+    final d = selection.id == null ? null : s.peer(selection.id!);
     final right = Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
@@ -347,25 +404,48 @@ class _DevicesState extends State<Devices> {
             ),
           ),
         if (d != null) ...[detail(d), const SizedBox(height: 16)],
-        queue(d),
+        ValueListenableBuilder(
+          valueListenable: s.inspecting,
+          builder: (_, progress, _) => queue(d, progress),
+        ),
       ],
     );
     return LayoutBuilder(
       builder: (_, constraints) {
         if (constraints.maxWidth < 720) {
-          return ListView(
-            padding: const EdgeInsets.only(bottom: 24),
-            children: [peers(), const SizedBox(height: 14), right],
+          if (d == null) return peers(footer: right);
+          void back() => setState(() => selection.select(null));
+          return PopScope(
+            canPop: false,
+            onPopInvokedWithResult: (popped, _) {
+              if (!popped) back();
+            },
+            child: ListView(
+              key: PageStorageKey(('send', d['id'])),
+              padding: const EdgeInsets.only(bottom: 24),
+              children: [
+                Align(
+                  alignment: Alignment.centerLeft,
+                  child: TextButton.icon(
+                    onPressed: back,
+                    icon: const Icon(Icons.arrow_back),
+                    label: const Text('返回设备列表'),
+                  ),
+                ),
+                right,
+              ],
+            ),
           );
         }
         return Row(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            Expanded(flex: 4, child: SingleChildScrollView(child: peers())),
+            Expanded(flex: 4, child: peers()),
             const SizedBox(width: 18),
             Expanded(
               flex: 6,
               child: SingleChildScrollView(
+                key: PageStorageKey(('queue', d?['id'])),
                 padding: const EdgeInsets.only(bottom: 24),
                 child: right,
               ),

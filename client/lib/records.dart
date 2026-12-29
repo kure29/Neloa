@@ -33,108 +33,108 @@ class Transfers extends StatelessWidget {
   final VoidCallback back;
   @override
   Widget build(BuildContext context) => ValueListenableBuilder(
-    valueListenable: s.progress,
-    builder: (_, tasks, _) {
-      if (tasks.isEmpty) return Empty('当前没有传输任务', back);
-      final list = [
-        ...tasks.values.where((t) => t['stage'] != 'queued'),
-        ...tasks.values.where((t) => t['stage'] == 'queued'),
-      ];
+    valueListenable: s.taskOrder,
+    builder: (_, list, _) {
+      if (list.isEmpty) return Empty('当前没有传输任务', back);
       return ListView.separated(
+        key: const PageStorageKey('transfers'),
         itemCount: list.length,
         separatorBuilder: (_, _) => const SizedBox(height: 10),
-        itemBuilder: (_, i) {
-          final t = list[i];
-          final id = t['transferId'], stage = t['stage'];
-          final done = t['transferred'] as int,
-              total = t['size'] as int,
-              rate = t['bytesPerSecond'] as int;
-          final paused = stage == 'paused', active = stage == 'transferring';
-          final value = total > 0 ? (done / total).clamp(0.0, 1.0) : 0.0;
-          final seconds = rate <= 0 ? 0 : ((total - done) / rate).ceil();
-          return Card(
-            key: ValueKey(id),
-            child: Padding(
-              padding: const EdgeInsets.all(18),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: [
-                  Row(
-                    children: [
-                      Icon(
-                        t['direction'] == 'sent'
-                            ? Icons.north_east
-                            : Icons.south_west,
-                      ),
-                      const SizedBox(width: 12),
-                      Expanded(
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            Text(
-                              t['name'],
-                              maxLines: 2,
-                              overflow: TextOverflow.ellipsis,
-                              style: Theme.of(context).textTheme.titleMedium,
-                            ),
-                            Text(
-                              t['peerName'],
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                            ),
-                          ],
+        itemBuilder: (_, i) => ValueListenableBuilder(
+          key: ObjectKey(list[i]),
+          valueListenable: list[i],
+          builder: (context, t, _) {
+            final id = t['transferId'], stage = t['stage'];
+            final done = t['transferred'] as int,
+                total = t['size'] as int,
+                rate = t['bytesPerSecond'] as int;
+            final paused = stage == 'paused', active = stage == 'transferring';
+            final value = total > 0 ? (done / total).clamp(0.0, 1.0) : 0.0;
+            final seconds = rate <= 0 ? 0 : ((total - done) / rate).ceil();
+            return Card(
+              key: ValueKey(id),
+              child: Padding(
+                padding: const EdgeInsets.all(18),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    Row(
+                      children: [
+                        Icon(
+                          t['direction'] == 'sent'
+                              ? Icons.north_east
+                              : Icons.south_west,
                         ),
-                      ),
-                      if (t['canPause'] == true)
+                        const SizedBox(width: 12),
+                        Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text(
+                                t['name'],
+                                maxLines: 2,
+                                overflow: TextOverflow.ellipsis,
+                                style: Theme.of(context).textTheme.titleMedium,
+                              ),
+                              Text(
+                                t['peerName'],
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                              ),
+                            ],
+                          ),
+                        ),
+                        if (t['canPause'] == true)
+                          IconButton(
+                            tooltip: paused ? '继续' : '暂停',
+                            onPressed: () => s.run(() async {
+                              if (await s.call('pause', {
+                                    'transferId': id,
+                                    'paused': !paused,
+                                  }) !=
+                                  true) {
+                                s.toast('传输已结束');
+                              }
+                            }),
+                            icon: Icon(paused ? Icons.play_arrow : Icons.pause),
+                          ),
                         IconButton(
-                          tooltip: paused ? '继续' : '暂停',
+                          tooltip: '取消传输',
                           onPressed: () => s.run(() async {
-                            if (await s.call('pause', {
-                                  'transferId': id,
-                                  'paused': !paused,
-                                }) !=
-                                true) {
-                              s.toast('传输已结束');
-                            }
+                            await s.call('cancel', {'transferId': id});
                           }),
-                          icon: Icon(paused ? Icons.play_arrow : Icons.pause),
+                          icon: const Icon(Icons.close),
                         ),
-                      IconButton(
-                        tooltip: '取消传输',
-                        onPressed: () => s.run(() async {
-                          await s.call('cancel', {'transferId': id});
-                        }),
-                        icon: const Icon(Icons.close),
-                      ),
-                    ],
-                  ),
-                  const SizedBox(height: 14),
-                  LinearProgressIndicator(
-                    value: active || paused ? value : null,
-                    minHeight: 6,
-                    borderRadius: BorderRadius.circular(6),
-                  ),
-                  const SizedBox(height: 10),
-                  Wrap(
-                    spacing: 10,
-                    children: [
-                      Text(stages[stage] ?? stage),
-                      Text('${bytes(done)} / ${bytes(total)}'),
-                      if (active || paused) Text('${(100 * value).round()}%'),
-                      if (active && rate > 0) Text('${bytes(rate)}/s'),
-                      if (active && seconds > 0)
-                        Text(
-                          seconds < 60
-                              ? '约剩 $seconds 秒'
-                              : '约剩 ${(seconds / 60).ceil()} 分钟',
-                        ),
-                    ],
-                  ),
-                ],
+                      ],
+                    ),
+                    const SizedBox(height: 14),
+                    LinearProgressIndicator(
+                      value: active || paused ? value : null,
+                      minHeight: 6,
+                      borderRadius: BorderRadius.circular(6),
+                    ),
+                    const SizedBox(height: 10),
+                    Wrap(
+                      spacing: 10,
+                      children: [
+                        Text(stages[stage] ?? stage),
+                        Text('${bytes(done)} / ${bytes(total)}'),
+                        if (active || paused) Text('${(100 * value).round()}%'),
+                        if (active && rate > 0) Text('${bytes(rate)}/s'),
+                        if (active && seconds > 0)
+                          Text(
+                            seconds < 60
+                                ? '约剩 $seconds 秒'
+                                : '约剩 ${(seconds / 60).ceil()} 分钟',
+                          ),
+                      ],
+                    ),
+                  ],
+                ),
               ),
-            ),
-          );
-        },
+            );
+          },
+        ),
       );
     },
   );
@@ -160,8 +160,13 @@ Future<bool> confirm(BuildContext context, String title, String detail) async =>
     ) ??
     false;
 
+class HistoryFilter {
+  String query = '', direction = 'all';
+}
+
 class Records extends StatefulWidget {
-  const Records(this.s, this.back, {super.key});
+  const Records(this.s, this.back, this.filter, {super.key});
+  final HistoryFilter filter;
   final Session s;
   final VoidCallback back;
   @override
@@ -169,10 +174,10 @@ class Records extends StatefulWidget {
 }
 
 class _RecordsState extends State<Records> {
-  String query = '', filter = 'all';
   @override
   Widget build(BuildContext context) {
-    final s = widget.s;
+    final s = widget.s, filter = widget.filter;
+    final query = filter.query.trim().toLowerCase();
     return ValueListenableBuilder(
       valueListenable: s.history,
       builder: (context, records, _) {
@@ -180,7 +185,8 @@ class _RecordsState extends State<Records> {
         final list = records
             .where(
               (r) =>
-                  (filter == 'all' || filter == r['direction']) &&
+                  (filter.direction == 'all' ||
+                      filter.direction == r['direction']) &&
                   '${r['name']} ${r['peerName']} ${r['message']} ${stages[r['status']]}'
                       .toLowerCase()
                       .contains(query),
@@ -188,13 +194,14 @@ class _RecordsState extends State<Records> {
             .toList();
         return Column(
           children: [
-            TextField(
+            TextFormField(
+              initialValue: filter.query,
               decoration: const InputDecoration(
                 prefixIcon: Icon(Icons.search),
                 hintText: '搜索文件、设备或状态',
                 isDense: true,
               ),
-              onChanged: (v) => setState(() => query = v.trim().toLowerCase()),
+              onChanged: (v) => setState(() => filter.query = v),
             ),
             const SizedBox(height: 8),
             Row(
@@ -211,8 +218,9 @@ class _RecordsState extends State<Records> {
                         ChoiceChip(
                           showCheckmark: false,
                           label: Text(entry.value),
-                          selected: filter == entry.key,
-                          onSelected: (_) => setState(() => filter = entry.key),
+                          selected: filter.direction == entry.key,
+                          onSelected: (_) =>
+                              setState(() => filter.direction = entry.key),
                         ),
                     ],
                   ),
@@ -232,6 +240,7 @@ class _RecordsState extends State<Records> {
               child: list.isEmpty
                   ? const Center(child: Text('没有匹配的记录'))
                   : ListView.separated(
+                      key: const PageStorageKey('records'),
                       itemCount: list.length,
                       separatorBuilder: (_, _) => const SizedBox(height: 8),
                       itemBuilder: (context, i) {
@@ -307,7 +316,7 @@ class _RecordsState extends State<Records> {
                                 }
                               }),
                               itemBuilder: (_) => [
-                                if (sent && !ok && path != null)
+                                if (sent && !ok && s.retryPath(r) != null)
                                   const PopupMenuItem(
                                     value: 'retry',
                                     child: Text('重试'),

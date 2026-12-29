@@ -57,6 +57,8 @@ pub(crate) fn listen(events: StreamSink<String>) {
 pub(crate) struct AppHandle {
     data: PathBuf,
     downloads: PathBuf,
+    #[cfg(target_os = "android")]
+    pub(crate) cache: PathBuf,
     services: Arc<RwLock<HashMap<TypeId, Arc<dyn Any + Send + Sync>>>>,
 }
 
@@ -167,6 +169,12 @@ pub(crate) async fn dispatch(request: String) -> Result<String, String> {
     if op == "init" {
         let data: PathBuf = field(&args, "data")?;
         let downloads: PathBuf = field(&args, "downloads")?;
+        #[cfg(target_os = "android")]
+        let cache: PathBuf = field(&args, "cache")?;
+        #[cfg(target_os = "android")]
+        if !cache.is_absolute() {
+            return Err("应用缓存目录无效".into());
+        }
         if !data.is_absolute() || !downloads.is_absolute() {
             return Err("应用目录无效".into());
         }
@@ -176,6 +184,8 @@ pub(crate) async fn dispatch(request: String) -> Result<String, String> {
                 let app = AppHandle {
                     data,
                     downloads,
+                    #[cfg(target_os = "android")]
+                    cache,
                     services: Default::default(),
                 };
                 #[cfg(not(mobile))]

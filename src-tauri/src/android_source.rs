@@ -10,7 +10,7 @@ pub(crate) struct Asset {
     length: Option<u64>,
 }
 
-#[cfg(target_os = "android")]
+#[cfg(all(not(flutter), target_os = "android"))]
 mod bridge {
     use super::Asset;
     use std::{fs::File, os::fd::FromRawFd};
@@ -61,10 +61,20 @@ mod bridge {
     }
 }
 
-#[cfg(target_os = "android")]
+#[cfg(all(not(flutter), target_os = "android"))]
 pub(crate) use bridge::{init, open};
 
 impl Asset {
+    #[cfg(all(flutter, target_os = "android"))]
+    pub(crate) fn whole(file: File) -> Self {
+        Self {
+            file,
+            offset: 0,
+            length: None,
+        }
+    }
+
+    #[cfg(any(not(flutter), test))]
     pub(crate) fn size(&self) -> u64 {
         self.length.unwrap_or_else(|| {
             self.file
